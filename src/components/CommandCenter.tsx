@@ -40,6 +40,8 @@ export function CommandCenter() {
   const setBotsLoading = useCommandCenter((s) => s.setBotsLoading);
   const setBotsError = useCommandCenter((s) => s.setBotsError);
   const setAssistantLaunchUrl = useCommandCenter((s) => s.setAssistantLaunchUrl);
+  const setWorkspaceChatUrl = useCommandCenter((s) => s.setWorkspaceChatUrl);
+  const setWorkspaceDocsUrl = useCommandCenter((s) => s.setWorkspaceDocsUrl);
 
   const loadData = useCallback(async () => {
     const errors: string[] = [];
@@ -108,6 +110,8 @@ export function CommandCenter() {
           const payload = (await setupRes.json()) as SetupApiResponse;
           setSetupData(payload);
           setAssistantLaunchUrl(payload.config.assistantLaunchUrl || "");
+          setWorkspaceChatUrl(payload.config.workspaceChatUrl || "");
+          setWorkspaceDocsUrl(payload.config.workspaceDocsUrl || "");
         } catch {
           errors.push("Invalid setup configuration response");
         }
@@ -132,6 +136,8 @@ export function CommandCenter() {
     applyNetworkState,
     applyBotsResponse,
     setAssistantLaunchUrl,
+    setWorkspaceChatUrl,
+    setWorkspaceDocsUrl,
     setNetworkError,
     setNetworkLoading,
     setBotsError,

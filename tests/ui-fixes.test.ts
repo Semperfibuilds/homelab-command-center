@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { filterCommandItems } from "@/lib/command-palette";
+import { filterCommandItems, safeExternalHttpUrl } from "@/lib/command-palette";
 import { saveTopologyLayout } from "@/lib/network-store";
 import { computeConfirmedThroughputMbps } from "@/lib/speedtest";
 import { resolveThemeId, THEME_IDS, THEMES } from "@/lib/themes";
@@ -205,5 +205,65 @@ describe("Regression tests for UI findings M-09, M-10, and L-04", () => {
     expect(src).not.toContain("minLength={needsBootstrap ? 10 : 1}");
     expect(src).not.toContain("minLength={10}");
     expect(src).not.toContain("At least 10 characters");
+  });
+});
+
+describe("Regression tests for low-severity findings L-02, L-05, L-06, and L-07", () => {
+  it("L-02: sets a Content-Security-Policy header with frame-ancestors 'none' and object-src 'none'", () => {
+    const src = readSrc("next.config.ts");
+    expect(src).toContain("Content-Security-Policy");
+    expect(src).toContain("frame-ancestors 'none'");
+    expect(src).toContain("object-src 'none'");
+    expect(src).toContain("default-src 'self'");
+    expect(src).toContain("worker-src 'self' blob:");
+  });
+
+  it("L-05: checks git command status/errors in privacy-scan.mjs instead of silently swallowing", () => {
+    const src = readSrc("scripts/privacy-scan.mjs");
+    expect(src).toContain("spawnSync");
+    expect(src).toContain("git-scan-error");
+    expect(src).toContain("git history NOT scanned");
+    expect(src).toContain("HEAD -n 20 (fallback)");
+    expect(src).toContain(".status !== 0");
+    expect(src).not.toMatch(/\/\/ Non-git environment or shallow clone without main/);
+  });
+
+  it("L-06: guards bash invocations in installers-and-privacy.test.ts when bash is absent", () => {
+    const src = readSrc("tests/installers-and-privacy.test.ts");
+    expect(src).toContain("isBashAvailable");
+    expect(src).toContain("HAS_BASH");
+  });
+
+  it("L-07: removes dead verify:browser script and wires workspace URLs, forceDemoBots, and LAN/label summaries", () => {
+    const pkg = JSON.parse(readSrc("package.json")) as { scripts?: Record<string, string> };
+    expect(pkg.scripts?.["verify:browser"]).toBeUndefined();
+
+    // safeExternalHttpUrl accepts only http/https URLs
+    expect(safeExternalHttpUrl("https://docs.example.com/runbooks")).toBe(
+      "https://docs.example.com/runbooks",
+    );
+    expect(safeExternalHttpUrl("http://localhost:8080")).toBe("http://localhost:8080/");
+    expect(safeExternalHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(safeExternalHttpUrl("data:text/html,hi")).toBeNull();
+    expect(safeExternalHttpUrl("")).toBeNull();
+
+    const setupSrc = readSrc("src/components/SetupView.tsx");
+    expect(setupSrc).toContain("forceDemoBots");
+    expect(setupSrc).toContain("workspaceChatUrl");
+    expect(setupSrc).toContain("workspaceDocsUrl");
+    expect(setupSrc).toContain("lanDevices");
+    expect(setupSrc).toContain("deviceLabels");
+
+    const topBarSrc = readSrc("src/components/TopBar.tsx");
+    expect(topBarSrc).toContain("safeExternalHttpUrl");
+    expect(topBarSrc).toContain('rel="noopener noreferrer"');
+    expect(topBarSrc).toContain("workspaceChatUrl");
+    expect(topBarSrc).toContain("workspaceDocsUrl");
+
+    const paletteSrc = readSrc("src/components/CommandPalette.tsx");
+    expect(paletteSrc).toContain("safeExternalHttpUrl");
+    expect(paletteSrc).toContain("workspaceChatUrl");
+    expect(paletteSrc).toContain("workspaceDocsUrl");
+    expect(paletteSrc).toContain("noopener,noreferrer");
   });
 });

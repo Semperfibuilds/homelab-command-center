@@ -3,7 +3,11 @@
 
 import { Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type CommandItem, filterCommandItems } from "@/lib/command-palette";
+import {
+  type CommandItem,
+  filterCommandItems,
+  safeExternalHttpUrl,
+} from "@/lib/command-palette";
 import { THEME_IDS, THEMES } from "@/lib/themes";
 import type { BotsViewId, DomainId, NetworkViewId, ThemeId } from "@/lib/types";
 import { useCommandCenter } from "@/store/command-center";
@@ -15,7 +19,8 @@ type PaletteAction =
   | { type: "device"; deviceId: string }
   | { type: "bot"; botId: string }
   | { type: "theme"; themeId: ThemeId }
-  | { type: "tv_mode" };
+  | { type: "tv_mode" }
+  | { type: "external_url"; url: string };
 
 interface PaletteCommand extends CommandItem {
   action: PaletteAction;
@@ -33,6 +38,8 @@ export function CommandPalette() {
   const selectDevice = useCommandCenter((s) => s.selectDevice);
   const selectBot = useCommandCenter((s) => s.selectBot);
   const setTvMode = useCommandCenter((s) => s.setTvMode);
+  const workspaceChatUrl = useCommandCenter((s) => s.workspaceChatUrl);
+  const workspaceDocsUrl = useCommandCenter((s) => s.workspaceDocsUrl);
 
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -100,6 +107,30 @@ export function CommandPalette() {
       });
     }
 
+    const chatUrl = safeExternalHttpUrl(workspaceChatUrl);
+    if (chatUrl) {
+      list.push({
+        id: "link-workspace-chat",
+        group: "Links",
+        label: "Workspace Chat",
+        sub: chatUrl,
+        keywords: "chat slack discord workspace team",
+        action: { type: "external_url", url: chatUrl },
+      });
+    }
+
+    const docsUrl = safeExternalHttpUrl(workspaceDocsUrl);
+    if (docsUrl) {
+      list.push({
+        id: "link-workspace-docs",
+        group: "Links",
+        label: "Workspace Docs & Runbooks",
+        sub: docsUrl,
+        keywords: "docs wiki runbook documentation workspace",
+        action: { type: "external_url", url: docsUrl },
+      });
+    }
+
     for (const id of THEME_IDS) {
       list.push({
         id: `theme-${id}`,
@@ -111,7 +142,7 @@ export function CommandPalette() {
     }
 
     return list;
-  }, [networkState?.devices, botsState?.bots]);
+  }, [networkState?.devices, botsState?.bots, workspaceChatUrl, workspaceDocsUrl]);
 
   const filtered = useMemo(() => filterCommandItems(items, query), [items, query]);
 
@@ -141,6 +172,13 @@ export function CommandPalette() {
       case "tv_mode":
         setTvMode(true);
         break;
+      case "external_url": {
+        const safe = safeExternalHttpUrl(action.url);
+        if (safe) {
+          window.open(safe, "_blank", "noopener,noreferrer");
+        }
+        break;
+      }
       default: {
         const exhaustive: never = action;
         return exhaustive;

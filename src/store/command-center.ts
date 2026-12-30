@@ -60,6 +60,8 @@ interface CommandCenterStore {
   rosterSort: RosterSort;
   mailboxFilter: MailboxFilter;
   assistantLaunchUrl: string;
+  workspaceChatUrl: string;
+  workspaceDocsUrl: string;
 
   // Actions
   setDomain: (domain: DomainId) => void;
@@ -93,6 +95,8 @@ interface CommandCenterStore {
   setRosterSort: (sort: RosterSort) => void;
   setMailboxFilter: (filter: MailboxFilter) => void;
   setAssistantLaunchUrl: (url: string) => void;
+  setWorkspaceChatUrl: (url: string) => void;
+  setWorkspaceDocsUrl: (url: string) => void;
   openAlerts: () => void;
 }
 
@@ -132,6 +136,8 @@ export const useCommandCenter = create<CommandCenterStore>((set) => ({
   rosterSort: "default",
   mailboxFilter: "all",
   assistantLaunchUrl: "",
+  workspaceChatUrl: "",
+  workspaceDocsUrl: "",
 
   setDomain: (domain) => set({ domain }),
   setNetworkView: (networkView) => set({ domain: "network", networkView }),
@@ -206,5 +212,7 @@ export const useCommandCenter = create<CommandCenterStore>((set) => ({
   setRosterSort: (rosterSort) => set({ rosterSort }),
   setMailboxFilter: (mailboxFilter) => set({ mailboxFilter }),
   setAssistantLaunchUrl: (assistantLaunchUrl) => set({ assistantLaunchUrl }),
+  setWorkspaceChatUrl: (workspaceChatUrl) => set({ workspaceChatUrl }),
+  setWorkspaceDocsUrl: (workspaceDocsUrl) => set({ workspaceDocsUrl }),
   openAlerts: () => set({ domain: "bots", botsView: "alerts" }),
 }));

@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useState } from "react";
+import type { LanDeviceConfig } from "@/lib/config-store";
 import type { TailscaleDetection } from "@/lib/types";
 
 export interface SetupApiResponse {
@@ -25,6 +26,8 @@ export interface SetupApiResponse {
     workspaceChatUrl: string;
     workspaceDocsUrl: string;
     assistantLaunchUrl: string;
+    lanDevices?: LanDeviceConfig[];
+    deviceLabels?: Record<string, string>;
   };
   tailscale: TailscaleDetection;
   auth: {
@@ -55,6 +58,8 @@ export function SetupView({
   const [assistantDraft, setAssistantDraft] = useState<string | null>(null);
   const [ollamaDraft, setOllamaDraft] = useState<string | null>(null);
   const [webhookDraft, setWebhookDraft] = useState<string | null>(null);
+  const [workspaceChatDraft, setWorkspaceChatDraft] = useState<string | null>(null);
+  const [workspaceDocsDraft, setWorkspaceDocsDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusIsError, setStatusIsError] = useState(false);
@@ -62,6 +67,10 @@ export function SetupView({
   const assistantTemplate = assistantDraft ?? data?.config.assistantLaunchUrl ?? "";
   const ollamaUrl = ollamaDraft ?? data?.config.ollamaUrl ?? "http://127.0.0.1:11434";
   const webhookUrl = webhookDraft ?? data?.config.webhookUrl ?? "";
+  const workspaceChatUrl = workspaceChatDraft ?? data?.config.workspaceChatUrl ?? "";
+  const workspaceDocsUrl = workspaceDocsDraft ?? data?.config.workspaceDocsUrl ?? "";
+  const lanDevices = data?.config.lanDevices ?? [];
+  const deviceLabelEntries = Object.entries(data?.config.deviceLabels ?? {});
 
   const origin =
     typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3847";
@@ -157,6 +166,8 @@ export function SetupView({
           assistantLaunchUrl: assistantTemplate,
           ollamaUrl,
           webhookUrl,
+          workspaceChatUrl,
+          workspaceDocsUrl,
         }),
       });
       const payload = (await res.json()) as { ok?: boolean; error?: string };
@@ -164,12 +175,53 @@ export function SetupView({
         setStatusIsError(true);
         setStatusMsg(payload.error || "Failed to save preferences.");
       } else {
+        setAssistantDraft(null);
+        setOllamaDraft(null);
+        setWebhookDraft(null);
+        setWorkspaceChatDraft(null);
+        setWorkspaceDocsDraft(null);
         setStatusMsg("Setup preferences saved.");
         onReload();
       }
     } catch {
       setStatusIsError(true);
       setStatusMsg("Could not reach server to save preferences.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleForceDemoBots(nextValue: boolean) {
+    setSaving(true);
+    setStatusMsg(null);
+    setStatusIsError(false);
+    try {
+      const res = await fetch("/api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forceDemoBots: nextValue }),
+      });
+      if (!res.ok) {
+        let errMsg = `Failed to update demo bots setting (HTTP ${res.status}).`;
+        try {
+          const payload = (await res.json()) as { error?: string };
+          if (payload.error) errMsg = payload.error;
+        } catch {
+          // Ignore non-JSON error body
+        }
+        setStatusIsError(true);
+        setStatusMsg(errMsg);
+        return;
+      }
+      setStatusMsg(
+        nextValue
+          ? "Previewing demo bots in the 3D office while keeping your network mode."
+          : "Disabled forced demo bots preview.",
+      );
+      onReload();
+    } catch {
+      setStatusIsError(true);
+      setStatusMsg("Could not reach server to update demo bots setting.");
     } finally {
       setSaving(false);
     }
@@ -277,6 +329,25 @@ print(urllib.request.urlopen(req).read().decode())
             </button>
           </div>
         </div>
+
+        <label className="chip-surface mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-xs">
+          <div>
+            <div className="font-medium text-[var(--text-soft)]">
+              Preview demo bots in 3D office (<code className="font-mono">forceDemoBots</code>)
+            </div>
+            <div className="text-[11px] text-[var(--muted)]">
+              Keep live Tailscale devices while previewing the fictional bot fleet.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            data-testid="toggle-force-demo-bots"
+            disabled={saving || !data}
+            checked={Boolean(data?.config.forceDemoBots)}
+            onChange={(e) => void toggleForceDemoBots(e.target.checked)}
+            className="h-4 w-4 accent-[var(--accent)]"
+          />
+        </label>
 
         {statusMsg ? (
           <p
@@ -486,6 +557,32 @@ print(urllib.request.urlopen(req).read().decode())
                 className="chip-surface mt-1 w-full rounded-xl px-3 py-2 font-mono text-xs outline-none"
               />
             </label>
+            <label className="block">
+              <span className="text-[var(--muted)]">
+                Workspace Chat URL (optional, shown in Top Bar & Command Palette)
+              </span>
+              <input
+                type="url"
+                data-testid="workspace-chat-url-input"
+                value={workspaceChatUrl}
+                onChange={(e) => setWorkspaceChatDraft(e.target.value)}
+                placeholder="https://chat.example.com"
+                className="chip-surface mt-1 w-full rounded-xl px-3 py-2 font-mono text-xs outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[var(--muted)]">
+                Workspace Docs / Runbooks URL (optional, shown in Top Bar & Command Palette)
+              </span>
+              <input
+                type="url"
+                data-testid="workspace-docs-url-input"
+                value={workspaceDocsUrl}
+                onChange={(e) => setWorkspaceDocsDraft(e.target.value)}
+                placeholder="https://docs.example.com"
+                className="chip-surface mt-1 w-full rounded-xl px-3 py-2 font-mono text-xs outline-none"
+              />
+            </label>
             <button
               type="button"
               disabled={saving}
@@ -519,6 +616,53 @@ print(urllib.request.urlopen(req).read().decode())
           </ol>
         </section>
       </div>
+
+      <section className="glass-panel rounded-3xl p-5" data-testid="lan-and-labels-summary">
+        <h2 className="font-display text-sm font-semibold">LAN Devices & Custom Device Labels</h2>
+        <p className="mt-1 text-xs text-[var(--muted)]">
+          Read-only summary of <code className="font-mono">lanDevices</code> and{" "}
+          <code className="font-mono">deviceLabels</code> loaded from{" "}
+          <code className="font-mono">DATA_DIR/config.json</code>.
+        </p>
+        <div className="mt-3 grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
+          <div className="chip-surface rounded-2xl p-3">
+            <div className="text-[10px] uppercase text-[var(--muted)]">
+              LAN Devices ({lanDevices.length})
+            </div>
+            {lanDevices.length === 0 ? (
+              <p className="mt-1.5 text-[var(--muted)]">None configured.</p>
+            ) : (
+              <ul className="mt-1.5 space-y-1">
+                {lanDevices.map((dev) => (
+                  <li key={dev.id} className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium">{dev.name}</span>
+                    <code className="shrink-0 font-mono text-[11px] text-[var(--muted)]">
+                      {dev.ip} · {dev.kind}
+                    </code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="chip-surface rounded-2xl p-3">
+            <div className="text-[10px] uppercase text-[var(--muted)]">
+              Device Label Overrides ({deviceLabelEntries.length})
+            </div>
+            {deviceLabelEntries.length === 0 ? (
+              <p className="mt-1.5 text-[var(--muted)]">None configured.</p>
+            ) : (
+              <ul className="mt-1.5 space-y-1">
+                {deviceLabelEntries.map(([id, label]) => (
+                  <li key={id} className="flex items-center justify-between gap-2">
+                    <code className="truncate font-mono text-[11px] text-[var(--muted)]">{id}</code>
+                    <span className="truncate font-medium">{label}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

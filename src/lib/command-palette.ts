@@ -19,3 +19,15 @@ export function filterCommandItems<T extends CommandItem>(items: T[], query: str
     return tokens.every((tok) => haystack.includes(tok));
   });
 }
+
+export function safeExternalHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}

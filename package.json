@@ -11,8 +11,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "privacy:scan": "node scripts/privacy-scan.mjs",
-    "verify:browser": "node scripts/browser-verify.mjs"
+    "privacy:scan": "node scripts/privacy-scan.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

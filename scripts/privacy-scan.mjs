@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -260,45 +260,99 @@ function walkFiles(dir, out = []) {
   return out;
 }
 
-function scanGitCommits() {
+export function scanGitCommits(root = ROOT) {
   const findings = [];
   const warnings = [];
-  try {
-    // Check all commits after main (strict) and report base commits (warning if legacy)
-    const branchCommits = execFileSync(
-      "git",
-      ["log", "main..HEAD", "--format=%H|%ae|%ce|%an|%s"],
-      { cwd: ROOT, encoding: "utf8" },
-    )
-      .split("\n")
-      .filter(Boolean);
+  const hasDotGit = fs.existsSync(path.join(root, ".git"));
 
+  const runGit = (args) =>
+    spawnSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+    });
+
+  const probe = runGit(["rev-parse", "--is-inside-work-tree"]);
+  if (probe.error) {
+    if (probe.error.code === "ENOENT") {
+      warnings.push("git is not available on PATH; git history NOT scanned.");
+      return { findings, warnings, scanned: false, range: null };
+    }
+    const detail = probe.error.message || "Failed to execute git";
+    warnings.push(`git history NOT scanned (${detail}).`);
+    findings.push({
+      file: "git",
+      rule: "git-scan-error",
+      detail: `git history NOT scanned: ${detail}`,
+    });
+    return { findings, warnings, scanned: false, range: null };
+  }
+
+  if (probe.status !== 0) {
+    const errText = `${probe.stderr || ""}\n${probe.stdout || ""}`.trim();
+    if (!hasDotGit) {
+      warnings.push("Not a git worktree; git history NOT scanned.");
+      return { findings, warnings, scanned: false, range: null };
+    }
+    const detail = errText || `git rev-parse exited with status ${probe.status}`;
+    warnings.push(`git history NOT scanned (${detail}).`);
+    findings.push({
+      file: "git",
+      rule: "git-scan-error",
+      detail: `git history NOT scanned: ${detail}`,
+    });
+    return { findings, warnings, scanned: false, range: null };
+  }
+
+  // Try strict branch range main..HEAD first; fall back cleanly only when 'main' ref is absent.
+  const branchRes = runGit(["log", "main..HEAD", "--format=%H|%ae|%ce|%an|%s"]);
+  if (branchRes.error) {
+    const detail = branchRes.error.message || "Failed to run git log";
+    warnings.push(`git history NOT scanned (${detail}).`);
+    findings.push({
+      file: "git",
+      rule: "git-scan-error",
+      detail: `git history NOT scanned: ${detail}`,
+    });
+    return { findings, warnings, scanned: false, range: null };
+  }
+
+  if (branchRes.status === 0) {
+    const branchCommits = (branchRes.stdout || "").split("\n").filter(Boolean);
     for (const line of branchCommits) {
       const [sha, ae, ce, an, subject] = line.split("|");
       if (ae && !ae.endsWith("@users.noreply.github.com")) {
         findings.push({
           file: `git:${sha.slice(0, 7)}`,
           rule: "commit-author-email",
-          detail: `Branch commit author email must be a GitHub noreply address`,
+          detail: "Branch commit author email must be a GitHub noreply address",
         });
       }
       if (ce && !ce.endsWith("@users.noreply.github.com")) {
         findings.push({
           file: `git:${sha.slice(0, 7)}`,
           rule: "commit-committer-email",
-          detail: `Branch commit committer email must be a GitHub noreply address`,
+          detail: "Branch commit committer email must be a GitHub noreply address",
         });
       }
       findings.push(...scanText(`${an} ${subject}`, `git:${sha.slice(0, 7)}`));
     }
 
-    const baseCommits = execFileSync(
-      "git",
-      ["log", "main", "-n", "5", "--format=%H|%ae"],
-      { cwd: ROOT, encoding: "utf8" },
-    )
-      .split("\n")
-      .filter(Boolean);
+    const baseRes = runGit(["log", "main", "-n", "5", "--format=%H|%ae"]);
+    if (baseRes.error || baseRes.status !== 0) {
+      const detail =
+        baseRes.error?.message ||
+        (baseRes.stderr || "").trim() ||
+        `git log main exited with status ${baseRes.status}`;
+      warnings.push(`Could not inspect recent commits on main (${detail}).`);
+      findings.push({
+        file: "git:main",
+        rule: "git-scan-error",
+        detail: `Failed to inspect main history: ${detail}`,
+      });
+      return { findings, warnings, scanned: true, range: "main..HEAD" };
+    }
+
+    const baseCommits = (baseRes.stdout || "").split("\n").filter(Boolean);
     for (const line of baseCommits) {
       const [sha, ae] = line.split("|");
       if (ae && !ae.endsWith("@users.noreply.github.com")) {
@@ -307,10 +361,67 @@ function scanGitCommits() {
         );
       }
     }
-  } catch {
-    // Non-git environment or shallow clone without main
+    return { findings, warnings, scanned: true, range: "main..HEAD + main -n 5" };
   }
-  return { findings, warnings };
+
+  const branchErr = `${branchRes.stderr || ""}\n${branchRes.stdout || ""}`.trim();
+  const isGenuineRepoError = /dubious ownership|permission denied|corrupt|not a git repository/i.test(
+    branchErr,
+  );
+  const mainRefCheck = runGit(["show-ref", "--verify", "--quiet", "refs/heads/main"]);
+  const mainMissing =
+    !isGenuineRepoError &&
+    ((!mainRefCheck.error && mainRefCheck.status === 1) ||
+      /unknown revision|ambiguous argument 'main\.\.HEAD'|bad revision/i.test(branchErr));
+
+  if (!mainMissing) {
+    const detail = branchErr || `git log main..HEAD exited with status ${branchRes.status}`;
+    warnings.push(`git history NOT scanned (${detail}).`);
+    findings.push({
+      file: "git",
+      rule: "git-scan-error",
+      detail: `git history NOT scanned: ${detail}`,
+    });
+    return { findings, warnings, scanned: false, range: null };
+  }
+
+  const fallbackRes = runGit(["log", "-n", "20", "--format=%H|%ae|%ce|%an|%s"]);
+  if (fallbackRes.error || fallbackRes.status !== 0) {
+    const fallbackErr =
+      fallbackRes.error?.message ||
+      `${fallbackRes.stderr || ""}\n${fallbackRes.stdout || ""}`.trim() ||
+      `git log -n 20 exited with status ${fallbackRes.status}`;
+    if (/does not have any commits yet/i.test(fallbackErr)) {
+      warnings.push("Repository has no commits yet; git history NOT scanned.");
+      return { findings, warnings, scanned: false, range: null };
+    }
+    warnings.push(`git history NOT scanned (${fallbackErr}).`);
+    findings.push({
+      file: "git",
+      rule: "git-scan-error",
+      detail: `git history NOT scanned: ${fallbackErr}`,
+    });
+    return { findings, warnings, scanned: false, range: null };
+  }
+
+  warnings.push("Ref 'main' not found; scanned fallback range HEAD (last 20 commits).");
+  const fallbackCommits = (fallbackRes.stdout || "").split("\n").filter(Boolean);
+  for (const line of fallbackCommits) {
+    const [sha, ae, ce, an, subject] = line.split("|");
+    if (ae && !ae.endsWith("@users.noreply.github.com")) {
+      warnings.push(
+        `Commit ${sha.slice(0, 7)} in fallback HEAD scan has non-noreply author email metadata.`,
+      );
+    }
+    if (ce && !ce.endsWith("@users.noreply.github.com")) {
+      warnings.push(
+        `Commit ${sha.slice(0, 7)} in fallback HEAD scan has non-noreply committer email metadata.`,
+      );
+    }
+    findings.push(...scanText(`${an} ${subject}`, `git:${sha.slice(0, 7)}`));
+  }
+
+  return { findings, warnings, scanned: true, range: "HEAD -n 20 (fallback)" };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -336,8 +447,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.warn(`[privacy-scan] WARNING: ${warn}`);
   }
 
+  const rangeSummary = gitCheck.scanned
+    ? `git range: ${gitCheck.range}`
+    : "git history NOT scanned";
+
   if (allFindings.length > 0) {
-    console.error(`[privacy-scan] FAILED with ${allFindings.length} finding(s):`);
+    console.error(`[privacy-scan] FAILED with ${allFindings.length} finding(s) (${rangeSummary}):`);
     for (const f of allFindings.slice(0, 40)) {
       console.error(`  - ${f.file} [${f.rule}]: ${f.detail}`);
     }
@@ -345,6 +460,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
 
   console.log(
-    `[privacy-scan] PASSED (${files.length} files + branch commits scanned, 0 leaks found).`,
+    `[privacy-scan] PASSED (${files.length} files scanned, ${rangeSummary}, 0 leaks found).`,
   );
 }

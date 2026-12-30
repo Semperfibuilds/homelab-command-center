@@ -2,8 +2,10 @@
 "use client";
 
 import {
+  BookOpen,
   Bot,
   LogOut,
+  MessageSquare,
   Monitor,
   Network,
   Palette,
@@ -11,6 +13,7 @@ import {
   Settings,
   Sparkles,
 } from "lucide-react";
+import { safeExternalHttpUrl } from "@/lib/command-palette";
 import { THEME_IDS, THEMES } from "@/lib/themes";
 import type { ThemeId } from "@/lib/types";
 import { useCommandCenter } from "@/store/command-center";
@@ -25,8 +28,12 @@ export function TopBar({ onLogout }: { onLogout: () => void }) {
   const networkState = useCommandCenter((s) => s.networkState);
   const botsState = useCommandCenter((s) => s.botsState);
   const botsSource = useCommandCenter((s) => s.botsSource);
+  const workspaceChatUrl = useCommandCenter((s) => s.workspaceChatUrl);
+  const workspaceDocsUrl = useCommandCenter((s) => s.workspaceDocsUrl);
 
   const isDemo = networkState?.source === "demo" || botsSource === "demo";
+  const chatHref = safeExternalHttpUrl(workspaceChatUrl);
+  const docsHref = safeExternalHttpUrl(workspaceDocsUrl);
   const onlineDevices = networkState?.devices.filter((d) => d.online).length ?? 0;
   const totalDevices = networkState?.devices.length ?? 0;
   const workingBots = botsState?.fleetSummary.workingBots ?? 0;
@@ -137,6 +144,34 @@ export function TopBar({ onLogout }: { onLogout: () => void }) {
             ⌘K
           </kbd>
         </button>
+
+        {chatHref ? (
+          <a
+            href={chatHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="topbar-chat-link"
+            title="Workspace Chat"
+            aria-label="Workspace Chat"
+            className="chip-surface hidden rounded-full p-1.5 hover:border-[var(--accent)] md:inline-flex"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+          </a>
+        ) : null}
+
+        {docsHref ? (
+          <a
+            href={docsHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="topbar-docs-link"
+            title="Workspace Docs & Runbooks"
+            aria-label="Workspace Docs & Runbooks"
+            className="chip-surface hidden rounded-full p-1.5 hover:border-[var(--accent)] md:inline-flex"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+          </a>
+        ) : null}
 
         <label
           title="Theme"

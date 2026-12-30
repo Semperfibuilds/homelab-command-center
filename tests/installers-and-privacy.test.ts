@@ -7,18 +7,31 @@ import { scanText } from "../scripts/privacy-scan.mjs";
 
 const ROOT = process.cwd();
 
+function isBashAvailable(): boolean {
+  const res = spawnSync("bash", ["--version"], { stdio: "ignore" });
+  return !res.error && res.status === 0;
+}
+
+const HAS_BASH = isBashAvailable();
+
 describe("Cross-platform installers & privacy scanner", () => {
   it("validates install.sh syntax, dry-run execution, and safety constraints", () => {
-    execFileSync("bash", ["-n", path.join(ROOT, "install.sh")]);
-    execFileSync("bash", ["-n", path.join(ROOT, "scripts/push-bots-example.sh")]);
+    if (HAS_BASH) {
+      execFileSync("bash", ["-n", path.join(ROOT, "install.sh")]);
+      execFileSync("bash", ["-n", path.join(ROOT, "scripts/push-bots-example.sh")]);
 
-    const dryRunOut = execFileSync(
-      "bash",
-      [path.join(ROOT, "install.sh"), "--dry-run", "--demo", "--no-serve"],
-      { encoding: "utf8" },
-    );
-    expect(dryRunOut).toContain("[dry-run]");
-    expect(dryRunOut).toContain("DEMO_MODE=1");
+      const dryRunOut = execFileSync(
+        "bash",
+        [path.join(ROOT, "install.sh"), "--dry-run", "--demo", "--no-serve"],
+        { encoding: "utf8" },
+      );
+      expect(dryRunOut).toContain("[dry-run]");
+      expect(dryRunOut).toContain("DEMO_MODE=1");
+    } else {
+      console.warn(
+        "[installers-test] Skipping bash syntax/dry-run sub-checks: bash is not installed on PATH.",
+      );
+    }
 
     const scriptContent = fs.readFileSync(path.join(ROOT, "install.sh"), "utf8");
     expect(scriptContent).toContain("127.0.0.1");
@@ -57,6 +70,13 @@ describe("Cross-platform installers & privacy scanner", () => {
     expect(scriptContent).toContain("Refusing to delete local checkout");
 
     // Functional: piped execution & safe purge inside an isolated temp HOME
+    if (!HAS_BASH) {
+      console.warn(
+        "[installers-test] Skipping H-07 functional bash sub-checks: bash is not installed on PATH.",
+      );
+      return;
+    }
+
     const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "hcc-purge-test-"));
     const tmpHome = path.join(tmpBase, "home");
     const unrelatedInstall = path.join(tmpBase, "unrelated-install");
