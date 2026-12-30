@@ -61,7 +61,9 @@ export function readTopologyLayout(fallbackPositions: Record<string, TopologyPos
 export function saveTopologyLayout(
   incomingPositions: Record<string, TopologyPosition>,
   expectedRevision?: number,
-): { ok: true; layout: TopologyLayout; changed: boolean } | { ok: false; status: number; error: string } {
+):
+  | { ok: true; layout: TopologyLayout; changed: boolean }
+  | { ok: false; status: number; error: string; layout?: TopologyLayout } {
   return withFileLockSync(topologyPath(), () => {
     const current = readTopologyLayout();
     if (
@@ -73,6 +75,7 @@ export function saveTopologyLayout(
         ok: false,
         status: 409,
         error: "Stale topology revision; reload latest layout before saving.",
+        layout: current,
       };
     }
 

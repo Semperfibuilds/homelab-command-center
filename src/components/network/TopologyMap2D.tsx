@@ -39,7 +39,8 @@ export function TopologyMap2D({
 }) {
   const [overrides, setOverrides] = useState<Record<string, TopologyPosition>>({});
   const [savedRevision, setSavedRevision] = useState<number>(topology.revision);
-  const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "idle">("idle");
+  const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error" | "idle">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const revisionRef = useRef<number>(topology.revision);
   const draggingIdRef = useRef<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -70,6 +71,7 @@ export function TopologyMap2D({
       const sig = JSON.stringify(nextPositions);
       if (sig === lastSavedSigRef.current) return;
       setSaveStatus("saving");
+      setSaveError(null);
       try {
         let expectedRevision = revisionRef.current;
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -89,21 +91,34 @@ export function TopologyMap2D({
               lastSavedSigRef.current = JSON.stringify(data.layout.positions);
             }
             setSaveStatus("saved");
+            setSaveError(null);
             return;
           }
+          const data = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            layout?: TopologyLayout;
+          };
           if (res.status === 409 && attempt === 0) {
-            const data = (await res.json()) as { layout?: TopologyLayout };
             if (data.layout && typeof data.layout.revision === "number") {
               revisionRef.current = data.layout.revision;
+              setSavedRevision(data.layout.revision);
               expectedRevision = data.layout.revision;
               continue;
             }
           }
-          setSaveStatus("idle");
+          setSaveStatus("error");
+          setSaveError(
+            typeof data.error === "string" && data.error.trim()
+              ? data.error
+              : res.status === 409
+                ? "Layout conflict; reload to sync"
+                : "Failed to save layout",
+          );
           return;
         }
       } catch {
-        setSaveStatus("idle");
+        setSaveStatus("error");
+        setSaveError("Failed to save layout");
       }
     },
     [],
@@ -152,12 +167,22 @@ export function TopologyMap2D({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-[var(--muted)]">
+          <span
+            className={
+              saveStatus === "error"
+                ? "text-[11px] text-rose-500"
+                : "text-[11px] text-[var(--muted)]"
+            }
+            role={saveStatus === "error" ? "alert" : undefined}
+            title={saveStatus === "error" && saveError ? saveError : undefined}
+          >
             {saveStatus === "saving"
               ? "Saving layout…"
               : saveStatus === "saved"
                 ? `Saved (v${Math.max(savedRevision, topology.revision)})`
-                : "Drag nodes to arrange"}
+                : saveStatus === "error"
+                  ? saveError || "Failed to save layout"
+                  : "Drag nodes to arrange"}
           </span>
           <button
             type="button"

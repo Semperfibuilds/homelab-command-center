@@ -48,7 +48,9 @@ export async function POST(request: Request) {
   );
   if (!result.ok) {
     return NextResponse.json(
-      { error: result.error },
+      result.layout
+        ? { error: result.error, layout: result.layout }
+        : { error: result.error },
       { status: result.status, headers: NO_STORE_HEADERS },
     );
   }

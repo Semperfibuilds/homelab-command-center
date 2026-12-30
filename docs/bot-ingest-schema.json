@@ -16,6 +16,25 @@
       "format": "date-time",
       "description": "ISO-8601 UTC timestamp of when the snapshot was generated."
     },
+    "generatedAtLocal": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "Optional preformatted local timestamp label."
+    },
+    "fleetSummary": {
+      "type": "object",
+      "description": "Optional summary overrides. Automatically derived from bots, needsYou, and mailbox when omitted."
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Optional metadata describing the ingest data sources."
+    },
+    "mailboxTotal": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Optional total mailbox count when sending a truncated mailbox window."
+    },
     "divisions": {
       "type": "array",
       "description": "Optional custom division definitions. Automatically derived from bots if omitted.",
@@ -23,41 +42,68 @@
         "type": "object",
         "required": ["id", "name"],
         "properties": {
-          "id": { "type": "string" },
-          "name": { "type": "string" },
-          "lead": { "type": ["string", "null"] },
-          "color": { "type": "string" }
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "lead": { "type": ["string", "null"], "maxLength": 256 },
+          "color": {
+            "type": "string",
+            "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+            "description": "Optional CSS hex color (#RGB or #RRGGBB); normalized to #rrggbb server-side."
+          },
+          "completionPct": { "type": "number", "minimum": 0, "maximum": 100 }
         }
       }
     },
     "bots": {
       "type": "array",
-      "description": "List of bots to render in the 3D office and fleet roster (may be empty).",
+      "maxItems": 200,
+      "description": "List of bots to render in the 3D office and fleet roster (may be empty). Resolved bot IDs must be unique.",
       "items": {
         "type": "object",
-        "required": ["name"],
+        "anyOf": [
+          {
+            "required": ["name"],
+            "properties": { "name": { "type": "string", "minLength": 1 } }
+          },
+          {
+            "required": ["id"],
+            "properties": { "id": { "type": "string", "minLength": 1 } }
+          }
+        ],
         "properties": {
-          "id": { "type": "string", "description": "Stable unique identifier (auto-derived from slug if omitted)." },
-          "slug": { "type": "string", "description": "URL-safe slug." },
-          "name": { "type": "string", "description": "Display name." },
-          "title": { "type": "string", "description": "Role or subtitle." },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Stable unique identifier (auto-derived from slug or name if omitted)."
+          },
+          "slug": { "type": "string", "maxLength": 128, "description": "URL-safe slug." },
+          "name": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Display name." },
+          "title": { "type": "string", "maxLength": 256, "description": "Role or subtitle." },
           "division": {
             "type": "string",
+            "maxLength": 128,
             "description": "Sector assignment: command | engineering | operations | analytics | sentinel | studio (or custom)."
           },
-          "reportsTo": { "type": "string" },
-          "color": { "type": "string", "description": "Optional hex accent color." },
+          "reportsTo": { "type": "string", "maxLength": 256 },
+          "color": {
+            "type": "string",
+            "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+            "description": "Optional CSS hex accent color (#RGB or #RRGGBB); normalized to #rrggbb server-side."
+          },
           "status": {
             "type": "string",
             "enum": ["working", "communicating", "waiting_on_human", "idle", "paused"],
             "default": "idle"
           },
           "completionPct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
-          "purpose": { "type": "string" },
-          "promptText": { "type": "string", "description": "Optional custom check-in prompt copied by the inspector." },
-          "currentActivity": { "type": "string" },
-          "provider": { "type": "string", "description": "Optional model or platform label (e.g. Grok, Claude, ChatGPT, Ollama)." },
+          "completionBasis": { "type": "string", "maxLength": 256 },
+          "purpose": { "type": "string", "maxLength": 2000 },
+          "promptText": { "type": "string", "maxLength": 4000, "description": "Optional custom check-in prompt copied by the inspector." },
+          "currentActivity": { "type": "string", "maxLength": 2000 },
+          "provider": { "type": "string", "maxLength": 256, "description": "Optional model or platform label (e.g. Grok, Claude, ChatGPT, Ollama)." },
           "lastActiveAt": { "type": ["string", "null"], "format": "date-time" },
+          "lastActiveAtLocal": { "type": ["string", "null"], "maxLength": 128 },
           "hasItemsWaitingOnHuman": { "type": "boolean" },
           "tasks": {
             "type": "array",
@@ -65,11 +111,20 @@
               "type": "object",
               "required": ["title"],
               "properties": {
-                "id": { "type": "string" },
-                "title": { "type": "string" },
+                "id": { "type": "string", "maxLength": 128 },
+                "title": { "type": "string", "maxLength": 256 },
                 "status": { "type": "string", "enum": ["open", "done", "blocked"] },
+                "source": { "type": "string", "maxLength": 256 },
                 "completionPct": { "type": "number", "minimum": 0, "maximum": 100 }
               }
+            }
+          },
+          "taskCounts": {
+            "type": "object",
+            "properties": {
+              "open": { "type": "number", "minimum": 0 },
+              "done": { "type": "number", "minimum": 0 },
+              "total": { "type": "number", "minimum": 0 }
             }
           },
           "alertsForHuman": {
@@ -78,10 +133,26 @@
               "type": "object",
               "required": ["title"],
               "properties": {
-                "id": { "type": "string" },
-                "title": { "type": "string" },
-                "summary": { "type": "string" },
-                "severity": { "type": "string", "enum": ["critical", "warning", "info"] }
+                "id": { "type": "string", "maxLength": 128 },
+                "title": { "type": "string", "maxLength": 256 },
+                "summary": { "type": "string", "maxLength": 2000 },
+                "severity": { "type": "string", "enum": ["critical", "warning", "info"] },
+                "sourcePath": { "type": "string", "maxLength": 2048 }
+              }
+            }
+          },
+          "alerts": {
+            "type": "array",
+            "description": "Alias for alertsForHuman.",
+            "items": {
+              "type": "object",
+              "required": ["title"],
+              "properties": {
+                "id": { "type": "string", "maxLength": 128 },
+                "title": { "type": "string", "maxLength": 256 },
+                "summary": { "type": "string", "maxLength": 2000 },
+                "severity": { "type": "string", "enum": ["critical", "warning", "info"] },
+                "sourcePath": { "type": "string", "maxLength": 2048 }
               }
             }
           },
@@ -91,9 +162,31 @@
               "type": "object",
               "required": ["label", "url"],
               "properties": {
-                "label": { "type": "string" },
-                "url": { "type": "string", "format": "uri" },
-                "kind": { "type": "string" }
+                "label": { "type": "string", "maxLength": 256 },
+                "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+                "kind": { "type": "string", "maxLength": 128 }
+              }
+            }
+          },
+          "latestHandoff": {
+            "type": ["object", "null"],
+            "properties": {
+              "path": { "type": "string", "maxLength": 2048 },
+              "subject": { "type": "string", "maxLength": 256 },
+              "status": { "type": "string", "maxLength": 128 },
+              "fromBot": { "type": "string", "maxLength": 256 },
+              "toBot": { "type": "string", "maxLength": 256 },
+              "updatedAt": { "type": "string", "maxLength": 128 }
+            }
+          },
+          "structure": {
+            "type": "object",
+            "properties": {
+              "division": { "type": "string", "maxLength": 128 },
+              "reportsTo": { "type": "string", "maxLength": 256 },
+              "directReports": {
+                "type": "array",
+                "items": { "type": "string", "maxLength": 256 }
               }
             }
           }
@@ -102,36 +195,49 @@
     },
     "needsYou": {
       "type": "array",
-      "description": "Decisions or approvals awaiting human input.",
+      "description": "Decisions or approvals awaiting human input. Missing id values are auto-generated deterministically server-side.",
       "items": {
         "type": "object",
         "required": ["title"],
         "properties": {
-          "id": { "type": "string" },
-          "botId": { "type": "string" },
-          "botName": { "type": "string" },
-          "division": { "type": "string" },
-          "title": { "type": "string" },
-          "summary": { "type": "string" },
-          "priority": { "type": "string", "enum": ["high", "normal", "low"] }
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "botId": { "type": "string", "maxLength": 128 },
+          "botName": { "type": "string", "maxLength": 256 },
+          "division": { "type": "string", "maxLength": 128 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "summary": { "type": "string", "maxLength": 2000 },
+          "priority": { "type": "string", "enum": ["high", "normal", "low"] },
+          "sourcePath": { "type": "string", "maxLength": 2048 },
+          "basis": { "type": "string", "maxLength": 256 }
         }
       }
     },
     "mailbox": {
       "type": "array",
-      "description": "Recent inter-bot handoffs and briefings.",
+      "description": "Recent inter-bot handoffs and briefings. Missing id values are auto-generated deterministically server-side.",
       "items": {
         "type": "object",
         "required": ["fromBot", "toBot", "subject"],
         "properties": {
-          "id": { "type": "string" },
-          "fromBot": { "type": "string" },
-          "toBot": { "type": "string" },
-          "subject": { "type": "string" },
-          "status": { "type": "string" },
-          "preview": { "type": "string" },
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "fromBot": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "toBot": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "toBots": {
+            "type": "array",
+            "items": { "type": "string", "maxLength": 256 }
+          },
+          "subject": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "status": { "type": "string", "maxLength": 128 },
+          "kind": { "type": "string", "maxLength": 128 },
+          "preview": { "type": "string", "maxLength": 2000 },
           "timestamp": { "type": "string", "format": "date-time" },
-          "isOpen": { "type": "boolean" }
+          "timestampLocal": { "type": "string", "maxLength": 128 },
+          "updatedAt": { "type": "string", "maxLength": 128 },
+          "timestampBasis": { "type": "string", "maxLength": 256 },
+          "sha16": { "type": "string", "maxLength": 128 },
+          "path": { "type": "string", "maxLength": 2048 },
+          "isOpen": { "type": "boolean" },
+          "staleOpen": { "type": "boolean" }
         }
       }
     },
@@ -142,11 +248,30 @@
         "type": "object",
         "required": ["fromBotId", "toBotId"],
         "properties": {
-          "fromBotId": { "type": "string" },
-          "toBotId": { "type": "string" },
-          "fromBot": { "type": "string" },
-          "toBot": { "type": "string" },
-          "label": { "type": "string" }
+          "fromBotId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "toBotId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "fromBot": { "type": "string", "maxLength": 256 },
+          "toBot": { "type": "string", "maxLength": 256 },
+          "label": { "type": "string", "maxLength": 256 },
+          "status": { "type": "string", "maxLength": 128 },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "path": { "type": "string", "maxLength": 2048 }
+        }
+      }
+    },
+    "alerts": {
+      "type": "array",
+      "description": "Optional top-level alerts attached to their matching botId (or the first bot when botId is omitted).",
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "botId": { "type": "string", "maxLength": 128 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "summary": { "type": "string", "maxLength": 2000 },
+          "severity": { "type": "string", "enum": ["critical", "warning", "info"] },
+          "sourcePath": { "type": "string", "maxLength": 2048 }
         }
       }
     }
