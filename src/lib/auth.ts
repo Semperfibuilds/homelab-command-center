@@ -54,10 +54,9 @@ function rightmostHeaderValue(value: string | null): string | undefined {
 }
 
 export function getClientIp(request: Request): string {
-  // Only trust proxy forwarding headers when TRUST_PROXY=true is explicitly enabled.
+  // Only trust X-Forwarded-For when TRUST_PROXY=true is explicitly enabled.
+  // Never trust X-Real-IP because proxies like Tailscale Serve pass it through from clients.
   if (process.env.TRUST_PROXY === "true") {
-    const realIp = request.headers.get("x-real-ip")?.trim();
-    if (realIp) return realIp;
     const forwarded = rightmostHeaderValue(request.headers.get("x-forwarded-for"));
     if (forwarded) return forwarded;
   }
@@ -121,12 +120,18 @@ export function isSameOriginRequest(request: Request): boolean {
     const urlHost = new URL(request.url).host.toLowerCase();
     const expectedHost = forwardedHost || hostHeader || urlHost;
     const expectedProto = requestIsHttps(request) ? "https:" : "http:";
+    // When expectedProto is "http:" (e.g. Tailscale Serve with TRUST_PROXY off),
+    // accept "https:" on the exact same Host without relaxing downgrade protection.
+    const protoMatches = (protocol: string): boolean =>
+      expectedProto === "https:"
+        ? protocol === "https:"
+        : protocol === "http:" || protocol === "https:";
 
     const origin = request.headers.get("origin");
     if (origin !== null) {
       const parsed = new URL(origin);
       return (
-        parsed.protocol === expectedProto &&
+        protoMatches(parsed.protocol) &&
         parsed.host.toLowerCase() === expectedHost
       );
     }
@@ -135,7 +140,7 @@ export function isSameOriginRequest(request: Request): boolean {
     if (referer !== null) {
       const parsed = new URL(referer);
       return (
-        parsed.protocol === expectedProto &&
+        protoMatches(parsed.protocol) &&
         parsed.host.toLowerCase() === expectedHost
       );
     }

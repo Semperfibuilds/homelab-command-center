@@ -195,6 +195,93 @@ function isAllowedPushHost(host: string): boolean {
   return ALLOWED_PUSH_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
 }
 
+function isLinkLocalOrMetadataIp(rawHost: string): boolean {
+  const ip = normalizeIpLiteral(rawHost);
+  if (net.isIPv4(ip)) {
+    const p = parseIpv4Parts(ip);
+    return Boolean(p && p[0] === 169 && p[1] === 254);
+  }
+  if (net.isIPv6(ip)) {
+    const addr = parseIpv6ToBigInt(ip);
+    if (addr === null) return true;
+    if ((addr >> 32n) === 0xffffn) {
+      const v4 = [
+        Number((addr >> 24n) & 0xffn),
+        Number((addr >> 16n) & 0xffn),
+        Number((addr >> 8n) & 0xffn),
+        Number(addr & 0xffn),
+      ].join(".");
+      return isLinkLocalOrMetadataIp(v4);
+    }
+    return ((addr >> 112n) & 0xffc0n) === 0xfe80n;
+  }
+  return false;
+}
+
+function hasPathTraversal(pathValue: string): boolean {
+  if (pathValue.includes("\\")) return true;
+  for (const seg of pathValue.split("/")) {
+    if (seg === "..") return true;
+    try {
+      const decoded = decodeURIComponent(seg);
+      if (decoded === ".." || decoded.includes("/") || decoded.includes("\\")) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeOllamaPath(
+  rawUrl: string,
+  parsed: URL,
+): { ok: true; path: string } | { ok: false; error: string } {
+  const schemeEnd = rawUrl.indexOf("://");
+  const pathStart = schemeEnd === -1 ? -1 : rawUrl.indexOf("/", schemeEnd + 3);
+  const rawPath = pathStart === -1 ? "" : rawUrl.slice(pathStart);
+
+  if (hasPathTraversal(rawPath) || hasPathTraversal(parsed.pathname)) {
+    return { ok: false, error: "Path traversal segments are not permitted in Ollama URL" };
+  }
+
+  const normalized = parsed.pathname.replace(/\/+/g, "/").replace(/\/+$/, "");
+  if (normalized === "" || normalized === "/") {
+    return { ok: true, path: "" };
+  }
+  return { ok: true, path: normalized };
+}
+
+function getOperatorAllowedOllamaUrl(): string | null {
+  const raw = process.env.OLLAMA_URL?.trim() || "";
+  const lower = raw.toLowerCase();
+  if (!raw || lower === "auto" || lower === "off" || raw.length > 2048) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+
+  const rawHost = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!rawHost || rawHost.includes("%")) return null;
+
+  const host = normalizeIpLiteral(rawHost);
+  if (isLinkLocalOrMetadataIp(host)) return null;
+
+  const pathCheck = normalizeOllamaPath(raw, parsed);
+  if (!pathCheck.ok) return null;
+
+  return `${parsed.origin}${pathCheck.path}`;
+}
+
 export function validateOllamaUrl(rawUrl: string): OllamaUrlValidationResult {
   const trimmed = String(rawUrl || "").trim();
   const lower = trimmed.toLowerCase();
@@ -225,29 +312,54 @@ export function validateOllamaUrl(rawUrl: string): OllamaUrlValidationResult {
     return { ok: false, error: "Query strings and fragments are not permitted in Ollama URL" };
   }
 
-  if (parsed.pathname !== "" && parsed.pathname !== "/") {
-    return { ok: false, error: "Ollama URL must not include a path" };
-  }
-
   const rawHost = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (!rawHost || rawHost.includes("%")) {
     return { ok: false, error: "Invalid Ollama hostname" };
   }
 
   const host = normalizeIpLiteral(rawHost);
+  const pathCheck = normalizeOllamaPath(trimmed, parsed);
+  if (!pathCheck.ok) {
+    return { ok: false, error: pathCheck.error };
+  }
+  const normalizedPath = pathCheck.path;
+  const candidateNormalized = `${parsed.origin}${normalizedPath}`;
+
+  // Operator-controlled server env escape hatch (never allows credentials, query/hash, or link-local/metadata).
+  const operatorAllowed = getOperatorAllowedOllamaUrl();
+  if (operatorAllowed && candidateNormalized === operatorAllowed) {
+    return { ok: true, normalized: candidateNormalized };
+  }
+
   const isLoopback =
     host === "localhost" ||
     host === "127.0.0.1" ||
     (net.isIPv6(host) && parseIpv6ToBigInt(host) === 1n);
 
   if (isLoopback) {
+    if (normalizedPath) {
+      return { ok: false, error: "Ollama URL must not include a path" };
+    }
     if (parsed.port !== "11434") {
       return { ok: false, error: "Loopback Ollama URL must use port 11434" };
     }
     return { ok: true, normalized: parsed.origin };
   }
 
+  if (host === "host.docker.internal") {
+    if (normalizedPath) {
+      return { ok: false, error: "Ollama URL must not include a path" };
+    }
+    if (parsed.port !== "11434") {
+      return { ok: false, error: "host.docker.internal Ollama URL must use port 11434" };
+    }
+    return { ok: true, normalized: parsed.origin };
+  }
+
   if (isTailscaleIpv4(host) || isTailscaleIpv6(host)) {
+    if (normalizedPath) {
+      return { ok: false, error: "Ollama URL must not include a path" };
+    }
     if (parsed.port !== "11434") {
       return { ok: false, error: "Tailscale IP Ollama URL must use port 11434" };
     }
@@ -261,21 +373,24 @@ export function validateOllamaUrl(rawUrl: string): OllamaUrlValidationResult {
     TS_NET_HOST_RE.test(host)
   ) {
     if (parsed.protocol === "http:") {
+      if (normalizedPath) {
+        return { ok: false, error: "HTTP MagicDNS Ollama URL must not include a path" };
+      }
       if (parsed.port !== "11434") {
         return { ok: false, error: "HTTP MagicDNS Ollama URL must use port 11434" };
       }
       return { ok: true, normalized: parsed.origin };
     }
-    const effectivePort = parsed.port || "443";
-    if (effectivePort !== "11434" && effectivePort !== "443") {
-      return { ok: false, error: "HTTPS MagicDNS Ollama URL must use port 11434 or 443" };
+    if (parsed.port === "0") {
+      return { ok: false, error: "HTTPS MagicDNS Ollama URL must use a valid port" };
     }
-    return { ok: true, normalized: parsed.origin };
+    return { ok: true, normalized: candidateNormalized };
   }
 
   return {
     ok: false,
-    error: "Ollama URL must be 'auto', 'off', loopback:11434, a Tailscale IP:11434, or a *.ts.net host",
+    error:
+      "Ollama URL must be 'auto', 'off', loopback:11434, host.docker.internal:11434, a Tailscale IP:11434, or a *.ts.net host",
   };
 }
 

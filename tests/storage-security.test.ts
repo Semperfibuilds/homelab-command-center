@@ -65,6 +65,14 @@ describe("storage permissions (M-05)", () => {
     }
   });
 
+  it("does not throw or alter permissions when called on os.tmpdir()", () => {
+    const sysTmp = os.tmpdir();
+    const beforeMode = fs.statSync(sysTmp).mode & 0o777;
+    expect(() => ensureDataDir(sysTmp)).not.toThrow();
+    const afterMode = fs.statSync(sysTmp).mode & 0o777;
+    expect(afterMode).toBe(beforeMode);
+  });
+
   it("tightens backup permissions when privateFile is enabled", () => {
     const target = path.join(tmpDir, "secret.json");
     const bak = `${target}.bak`;

@@ -20,7 +20,7 @@ docker compose up -d --build
   - *macOS / Windows / remote NAS:* Configure `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_CLIENT_SECRET`, and `TAILSCALE_TAILNET` in `.env` (with `devices:core:read` scope).
 - **Private HTTPS exposure on the host:**
   ```bash
-  tailscale serve --bg 3847
+  tailscale serve --bg 3847   # Also set TRUST_PROXY=true in .env
   tailscale serve status
   ```
   Set `TRUST_PROXY=true` in `.env` (required behind Tailscale Serve / reverse proxies) and restart with `docker compose up -d`. Native installers (`install.sh` / `install.ps1`) set `TRUST_PROXY=true` automatically unless `--no-serve` / `-NoServe` is passed.

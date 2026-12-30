@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export function getDataDir(): string {
@@ -138,13 +139,50 @@ export function withFileLockSync<T>(filePath: string, fn: () => T): T {
   }
 }
 
+function resolveComparablePath(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isSharedOrSystemDir(dir: string): boolean {
+  const candidates = [
+    path.parse(path.resolve(dir)).root,
+    "/",
+    "/tmp",
+    "/var/tmp",
+    os.tmpdir(),
+    os.homedir(),
+  ];
+  const resolved = path.resolve(dir);
+  const real = resolveComparablePath(dir);
+  const normalizeCase = (value: string) =>
+    process.platform === "win32" ? value.toLowerCase() : value;
+  const targetSet = new Set([normalizeCase(resolved), normalizeCase(real)]);
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (
+      targetSet.has(normalizeCase(path.resolve(candidate))) ||
+      targetSet.has(normalizeCase(resolveComparablePath(candidate)))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function ensureDataDir(dir = getDataDir()): string {
+  const existed = fs.existsSync(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
+  if (!existed && process.platform !== "win32" && !isSharedOrSystemDir(dir)) {
     try {
       fs.chmodSync(dir, 0o700);
     } catch {
-      // Ignore on filesystems without POSIX permissions
+      // Ignore on bind mounts or filesystems without POSIX permissions
     }
   }
   return dir;

@@ -215,7 +215,7 @@ Bind locally to `127.0.0.1:3847` and publish privately inside your tailnet with 
 ```bash
 tailscale status
 curl -fsS http://127.0.0.1:3847/api/health
-tailscale serve --bg 3847
+tailscale serve --bg 3847   # Also set TRUST_PROXY=true in .env
 tailscale serve status   # Confirm "(tailnet only)" — keep Funnel OFF
 ```
 

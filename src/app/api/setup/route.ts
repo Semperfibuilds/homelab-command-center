@@ -102,14 +102,19 @@ export async function POST(request: Request) {
   if (typeof body.demoMode === "boolean") patch.demoMode = body.demoMode;
   if (typeof body.forceDemoBots === "boolean") patch.forceDemoBots = body.forceDemoBots;
   if (typeof body.ollamaUrl === "string") {
-    const check = validateOllamaUrl(body.ollamaUrl);
-    if (!check.ok || check.normalized === undefined) {
-      return NextResponse.json(
-        { error: `Ollama URL rejected: ${check.error}` },
-        { status: 400, headers: NO_STORE_HEADERS },
-      );
+    const submittedOllama = body.ollamaUrl.trim();
+    const currentOllama = getRuntimeConfig().ollamaUrl.trim();
+    // Skip re-validating an unchanged legacy value so unrelated settings remain editable.
+    if (submittedOllama !== currentOllama) {
+      const check = validateOllamaUrl(body.ollamaUrl);
+      if (!check.ok || check.normalized === undefined) {
+        return NextResponse.json(
+          { error: `Ollama URL rejected: ${check.error}` },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+      patch.ollamaUrl = check.normalized;
     }
-    patch.ollamaUrl = check.normalized;
   }
   if (typeof body.tailscaleTailnet === "string") patch.tailscaleTailnet = body.tailscaleTailnet.trim();
   if (typeof body.workspaceChatUrl === "string") patch.workspaceChatUrl = body.workspaceChatUrl.trim();

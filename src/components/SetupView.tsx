@@ -159,16 +159,19 @@ export function SetupView({
     setStatusMsg(null);
     setStatusIsError(false);
     try {
+      const payloadBody: Record<string, string> = {
+        assistantLaunchUrl: assistantTemplate,
+        webhookUrl,
+        workspaceChatUrl,
+        workspaceDocsUrl,
+      };
+      if (ollamaDraft !== null) {
+        payloadBody.ollamaUrl = ollamaDraft;
+      }
       const res = await fetch("/api/setup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          assistantLaunchUrl: assistantTemplate,
-          ollamaUrl,
-          webhookUrl,
-          workspaceChatUrl,
-          workspaceDocsUrl,
-        }),
+        body: JSON.stringify(payloadBody),
       });
       const payload = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok) {

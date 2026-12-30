@@ -275,7 +275,7 @@ describe("Auth & unauthenticated endpoint protection", () => {
       ),
     ).toBe(false);
 
-    // Scheme mismatches must be rejected
+    // Scheme downgrade must be rejected; HTTPS origin on the exact same Host is allowed when expectedProto is http:.
     expect(
       isSameOriginRequest(
         new Request("https://127.0.0.1:3847/api/setup", {
@@ -294,6 +294,55 @@ describe("Auth & unauthenticated endpoint protection", () => {
           headers: {
             Host: "127.0.0.1:3847",
             Origin: "https://127.0.0.1:3847",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    // Tailscale Serve without TRUST_PROXY=true: accept https Origin/Referer matching Host while requestIsHttps stays false.
+    delete process.env.TRUST_PROXY;
+    const serveNoTrustReq = new Request("http://127.0.0.1:3847/api/setup", {
+      method: "POST",
+      headers: {
+        Host: "node.tailnet.ts.net",
+        "X-Forwarded-Proto": "https",
+        Origin: "https://node.tailnet.ts.net",
+      },
+    });
+    expect(isSameOriginRequest(serveNoTrustReq)).toBe(true);
+    expect(requestIsHttps(serveNoTrustReq)).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Referer: "https://node.tailnet.ts.net/setup",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Origin: "https://evil.example",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Referer: "https://evil.example/setup",
           },
         }),
       ),
@@ -387,9 +436,21 @@ describe("Auth & unauthenticated endpoint protection", () => {
         }),
       ),
     ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          method: "POST",
+          headers: {
+            Host: "node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Origin: "http://node.tailnet.ts.net",
+          },
+        }),
+      ),
+    ).toBe(false);
   });
 
-  it("uses rightmost X-Forwarded-For and prefers X-Real-IP when TRUST_PROXY=true (H-06)", () => {
+  it("uses rightmost X-Forwarded-For and ignores X-Real-IP when TRUST_PROXY=true (H-06)", () => {
     delete process.env.TRUST_PROXY;
     expect(
       getClientIp(
@@ -419,16 +480,26 @@ describe("Auth & unauthenticated endpoint protection", () => {
           },
         }),
       ),
-    ).toBe("100.64.0.99");
+    ).toBe("100.64.0.50");
+    expect(
+      getClientIp(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: { "x-real-ip": "100.64.0.99" },
+        }),
+      ),
+    ).toBe("127.0.0.1");
 
-    // Rotating the attacker-controlled leftmost IP must still hit the 10-attempt per-IP cap
-    // without exhausting the global bucket or locking out a different legitimate IP.
+    // Rotating spoofed X-Real-IP and leftmost X-Forwarded-For must still hit the 10-attempt
+    // per-IP cap without bypassing it or locking out a different legitimate IP.
     resetLoginRateLimit();
     const now = 1_760_000_000_000;
     for (let i = 0; i < 10; i += 1) {
       const res = checkLoginRateLimit(
         new Request("http://127.0.0.1:3847/api/auth/login", {
-          headers: { "x-forwarded-for": `198.51.100.${i + 1}, 100.64.0.50` },
+          headers: {
+            "x-real-ip": `192.0.2.${i + 1}`,
+            "x-forwarded-for": `198.51.100.${i + 1}, 100.64.0.50`,
+          },
         }),
         now + i,
       );
@@ -437,7 +508,10 @@ describe("Auth & unauthenticated endpoint protection", () => {
     for (let i = 10; i < 26; i += 1) {
       const blocked = checkLoginRateLimit(
         new Request("http://127.0.0.1:3847/api/auth/login", {
-          headers: { "x-forwarded-for": `198.51.100.${i + 1}, 100.64.0.50` },
+          headers: {
+            "x-real-ip": `192.0.2.${i + 1}`,
+            "x-forwarded-for": `198.51.100.${i + 1}, 100.64.0.50`,
+          },
         }),
         now + i,
       );
@@ -446,7 +520,10 @@ describe("Auth & unauthenticated endpoint protection", () => {
 
     const legitimate = checkLoginRateLimit(
       new Request("http://127.0.0.1:3847/api/auth/login", {
-        headers: { "x-forwarded-for": "100.64.0.1" },
+        headers: {
+          "x-real-ip": "100.64.0.50",
+          "x-forwarded-for": "100.64.0.1",
+        },
       }),
       now + 30,
     );
