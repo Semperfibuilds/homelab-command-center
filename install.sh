@@ -153,6 +153,134 @@ is_safe_data_purge_target() {
   is_hcc_data_dir "$target"
 }
 
+read_env_data_dir() {
+  local env_file="$1"
+  local base_dir="$2"
+  [[ -f "$env_file" ]] || return 0
+  local line trimmed has_value=0 last_value="" val check_ws
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#$'\xef\xbb\xbf'}"
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
+    if [[ "$trimmed" =~ ^(export[[:space:]]+)?DATA_DIR[[:space:]]*=(.*)$ ]]; then
+      has_value=1
+      val="${BASH_REMATCH[2]}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      if [[ "${#val}" -ge 2 && "${val:0:1}" == '"' && "${val: -1}" == '"' ]]; then
+        val="${val:1:${#val}-2}"
+      elif [[ "${#val}" -ge 2 && "${val:0:1}" == "'" && "${val: -1}" == "'" ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+      last_value="$val"
+    fi
+  done < "$env_file"
+  check_ws="${last_value#"${last_value%%[![:space:]]*}"}"
+  if [[ "$has_value" -eq 0 || -z "$check_ws" ]]; then
+    return 0
+  fi
+  case "$last_value" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*)
+      printf '%s\n' "$last_value"
+      ;;
+    *)
+      printf '%s\n' "$base_dir/$last_value"
+      ;;
+  esac
+}
+
+has_hcc_config_evidence() {
+  local file="$1"
+  [[ -f "$file" ]] || return 1
+  if grep -Eq '"(ollamaUrl|forceDemoBots|lanDevices|deviceLabels|workspaceChatUrl|workspaceDocsUrl|assistantLaunchUrl|tailscaleTailnet)"[[:space:]]*:' "$file" 2>/dev/null; then
+    return 0
+  fi
+  if grep -Eq '"demoMode"[[:space:]]*:' "$file" 2>/dev/null && grep -Eq '"(ollamaUrl|forceDemoBots|lanDevices|deviceLabels|workspaceChatUrl|workspaceDocsUrl|assistantLaunchUrl|webhookUrl|tailscaleTailnet)"[[:space:]]*:' "$file" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+has_hcc_auth_evidence() {
+  local file="$1"
+  [[ -f "$file" ]] || return 1
+  if grep -Eq '"sessionSecret"[[:space:]]*:' "$file" 2>/dev/null && grep -Eq '"ingestToken"[[:space:]]*:' "$file" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+is_forbidden_adoption_target() {
+  local target="$1"
+  [[ -z "$target" ]] && return 0
+  local canon home_canon install_canon
+  canon="$(canonical_dir "$target")"
+  home_canon="$(canonical_dir "${HOME:-}")"
+  install_canon="$(canonical_dir "$INSTALL_DIR")"
+  [[ -z "$canon" || "$canon" == "/" ]] && return 0
+  [[ -n "$home_canon" && ( "$canon" == "$home_canon" || "$home_canon" == "$canon"/* ) ]] && return 0
+  [[ -n "$install_canon" && "$canon" == "$install_canon" ]] && return 0
+  return 1
+}
+
+is_adoptable_hcc_data_dir() {
+  local target="$1"
+  [[ -d "$target" ]] || return 1
+  if is_hcc_data_dir "$target"; then
+    return 0
+  fi
+  if is_forbidden_adoption_target "$target"; then
+    return 1
+  fi
+  local target_canon
+  target_canon="$(canonical_dir "$target")"
+  if [[ "${EXISTING_INSTALL:-0}" -eq 1 ]]; then
+    local default_data_canon
+    default_data_canon="$(canonical_dir "$INSTALL_DIR/data")"
+    if [[ -n "$default_data_canon" && "$target_canon" == "$default_data_canon" ]]; then
+      return 0
+    fi
+  fi
+  if [[ "${EXISTING_INSTALL:-0}" -eq 1 && -f "$INSTALL_DIR/.env" ]]; then
+    local env_data_dir env_data_canon
+    env_data_dir="$(read_env_data_dir "$INSTALL_DIR/.env" "$INSTALL_DIR")"
+    if [[ -n "$env_data_dir" ]]; then
+      env_data_canon="$(canonical_dir "$env_data_dir")"
+      if [[ -n "$env_data_canon" && "$target_canon" == "$env_data_canon" ]]; then
+        return 0
+      fi
+    fi
+  fi
+  local pwd_canon
+  pwd_canon="$(canonical_dir "$PWD")"
+  if [[ -n "$pwd_canon" && "$target_canon" == "$pwd_canon" ]]; then
+    return 1
+  fi
+  local state_file
+  for state_file in \
+    "bots-state.json" \
+    "topology-layout.json" \
+    "network-aux.json" \
+    "speedtests.json" \
+    "terminal-2fa.json" \
+    "terminal.disabled" \
+    "terminal-audit.jsonl" \
+    "webpush-vapid.json" \
+    "webpush-subs.json"; do
+    if [[ -f "$target/$state_file" || -f "$target/$state_file.bak" ]]; then
+      return 0
+    fi
+  done
+  if has_hcc_config_evidence "$target/config.json" || has_hcc_config_evidence "$target/config.json.bak"; then
+    return 0
+  fi
+  if has_hcc_auth_evidence "$target/auth.json" || has_hcc_auth_evidence "$target/auth.json.bak"; then
+    return 0
+  fi
+  return 1
+}
+
 has_systemd_user_bus() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
@@ -233,6 +361,21 @@ if command -v node >/dev/null 2>&1; then
   fi
 fi
 
+# Detect existing installation BEFORE cloning so a fresh clone is not treated as existing
+EXISTING_INSTALL=0
+if [[ "$UPDATE_ONLY" -eq 1 || -f "$INSTALL_DIR/.env" ]]; then
+  EXISTING_INSTALL=1
+elif [[ -f "$INSTALL_DIR/package.json" ]] && grep -q '"name"[[:space:]]*:[[:space:]]*"homelab-command-center"' "$INSTALL_DIR/package.json" 2>/dev/null; then
+  EXISTING_INSTALL=1
+fi
+
+if [[ -z "${HCC_DATA_DIR:-}" && "$EXISTING_INSTALL" -eq 1 ]]; then
+  ENV_DATA_DIR="$(read_env_data_dir "$INSTALL_DIR/.env" "$INSTALL_DIR")"
+  if [[ -n "$ENV_DATA_DIR" ]]; then
+    DATA_DIR="$ENV_DATA_DIR"
+  fi
+fi
+
 # Clone or update repository (use current checkout directly when run inside one)
 if [[ "$USING_LOCAL_CHECKOUT" -eq 1 && "$UPDATE_ONLY" -eq 0 ]]; then
   log "Installing directly from local checkout at $INSTALL_DIR..."
@@ -248,7 +391,7 @@ else
 fi
 
 # Prepare data dir & .env (never overwrite existing secrets or adopt unrelated dirs)
-if [[ -d "$DATA_DIR" ]] && [[ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]] && ! is_hcc_data_dir "$DATA_DIR"; then
+if [[ -d "$DATA_DIR" ]] && [[ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]] && ! is_adoptable_hcc_data_dir "$DATA_DIR"; then
   echo "Error: Refusing to adopt pre-existing non-empty directory '$DATA_DIR' as a Homelab Command Center data directory. Point HCC_DATA_DIR to a new/empty directory or an existing Homelab Command Center data directory." >&2
   exit 1
 fi

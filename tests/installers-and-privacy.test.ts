@@ -388,6 +388,383 @@ describe("Cross-platform installers & privacy scanner", () => {
     }
   });
 
+  it("adopts legacy installs on update while keeping purge strict and refusing unrelated custom dirs", () => {
+    const scriptPath = path.join(ROOT, "install.sh");
+    const sh = fs.readFileSync(scriptPath, "utf8");
+    const ps1 = fs.readFileSync(path.join(ROOT, "install.ps1"), "utf8");
+
+    const stateFiles = [
+      "bots-state.json",
+      "topology-layout.json",
+      "network-aux.json",
+      "speedtests.json",
+      "terminal-2fa.json",
+      "terminal.disabled",
+      "terminal-audit.jsonl",
+      "webpush-vapid.json",
+      "webpush-subs.json",
+    ];
+    const strongConfigKeys = [
+      "ollamaUrl",
+      "forceDemoBots",
+      "lanDevices",
+      "deviceLabels",
+      "workspaceChatUrl",
+      "workspaceDocsUrl",
+      "assistantLaunchUrl",
+      "tailscaleTailnet",
+    ];
+
+    // Static assertions: install.sh keeps strict purge and uses broader adoption only on install/update
+    const shPurgeFn = sh.slice(sh.indexOf("is_safe_data_purge_target()"), sh.indexOf("read_env_data_dir()"));
+    expect(shPurgeFn).toContain("is_hcc_data_dir");
+    expect(shPurgeFn).not.toContain("is_adoptable_hcc_data_dir");
+    expect(sh).toContain("is_adoptable_hcc_data_dir");
+    expect(sh).toContain('! is_adoptable_hcc_data_dir "$DATA_DIR"');
+    expect(sh).toContain("EXISTING_INSTALL");
+    expect(sh).toContain("read_env_data_dir");
+    expect(sh).toContain("has_hcc_config_evidence");
+    expect(sh).toContain("has_hcc_auth_evidence");
+    expect(sh).toContain("is_forbidden_adoption_target");
+    for (const file of stateFiles) {
+      expect(sh).toContain(`"${file}"`);
+    }
+    expect(sh).toContain(".bak");
+    for (const key of [...strongConfigKeys, "demoMode", "webhookUrl", "sessionSecret", "ingestToken"]) {
+      expect(sh).toContain(key);
+    }
+
+    // Static assertions: install.ps1 has matching adoption logic and keeps strict purge
+    const psPurgeFn = ps1.slice(ps1.indexOf("function Test-SafeDataPurgeTarget"), ps1.indexOf("function Get-EnvDataDir"));
+    expect(psPurgeFn).toContain("Test-HccDataDir");
+    expect(psPurgeFn).not.toContain("Test-AdoptableHccDataDir");
+    expect(ps1).toContain("Test-AdoptableHccDataDir");
+    expect(ps1).toContain("-not (Test-AdoptableHccDataDir $DataDir)");
+    expect(ps1).toContain("$ExistingInstall");
+    expect(ps1).toContain("Get-EnvDataDir");
+    expect(ps1).toContain("Test-HccConfigEvidence");
+    expect(ps1).toContain("Test-HccAuthEvidence");
+    expect(ps1).toContain("Test-ForbiddenAdoptionTarget");
+    expect(ps1).toContain("TrimStart([char]0xFEFF)");
+    expect(ps1).toContain("export\\s+");
+    expect(ps1).toContain("IsPathRooted");
+    expect(ps1).toContain(".bak");
+    for (const file of stateFiles) {
+      expect(ps1).toContain(`"${file}"`);
+    }
+    for (const key of [...strongConfigKeys, "demoMode", "webhookUrl", "sessionSecret", "ingestToken"]) {
+      expect(ps1).toContain(key);
+    }
+
+    if (!HAS_BASH) {
+      console.warn(
+        "[installers-test] Skipping legacy adoption bash sub-checks: bash is not installed on PATH.",
+      );
+      return;
+    }
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "hcc-legacy-adopt-"));
+    const tmpHome = path.join(tmpBase, "home");
+    const tmpCwd = path.join(tmpBase, "cwd");
+    const stubDir = path.join(tmpBase, "stubs");
+    fs.mkdirSync(tmpHome, { recursive: true });
+    fs.mkdirSync(tmpCwd, { recursive: true });
+    fs.mkdirSync(stubDir, { recursive: true });
+
+    const writeStub = (name: string, body: string) => {
+      const p = path.join(stubDir, name);
+      fs.writeFileSync(p, `#!/usr/bin/env bash\n${body}\n`, { encoding: "utf8", mode: 0o755 });
+      try {
+        fs.chmodSync(p, 0o755);
+      } catch {
+        // Windows NTFS ignores POSIX mode bits; Git Bash executes scripts with shebang.
+      }
+    };
+
+    writeStub("git", "exit 0");
+    writeStub(
+      "node",
+      'if [[ "${1:-}" == "-p" ]]; then echo "20"; elif [[ "${1:-}" == "-e" ]]; then echo "0123456789abcdef0123456789abcdef"; fi\nexit 0',
+    );
+    writeStub(
+      "npm",
+      [
+        'target=""',
+        'prev=""',
+        'for arg in "$@"; do',
+        '  if [[ "$prev" == "--prefix" ]]; then target="$arg"; fi',
+        '  prev="$arg"',
+        "done",
+        'if [[ -n "$target" ]]; then',
+        '  for arg in "$@"; do',
+        '    if [[ "$arg" == "build" ]]; then',
+        '      mkdir -p "$target/.next/static" "$target/.next/standalone/.next" "$target/public"',
+        "    fi",
+        "  done",
+        "fi",
+        "exit 0",
+      ].join("\n"),
+    );
+    writeStub(
+      "systemctl",
+      'if [[ "${1:-}" == "--user" && "${2:-}" == "show-environment" ]]; then exit 1; fi\nexit 0',
+    );
+    writeStub("tailscale", "exit 0");
+    writeStub("launchctl", "exit 0");
+
+    const toBashPath = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
+    const makeEnv = (overrides: Record<string, string | undefined> = {}) => {
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      const existingPath = env.PATH ?? env.Path ?? "";
+      delete env.PATH;
+      delete env.Path;
+      delete env.HCC_DATA_DIR;
+      delete env.HCC_INSTALL_DIR;
+      env.HOME = toBashPath(tmpHome);
+      env.XDG_RUNTIME_DIR = toBashPath(path.join(tmpHome, "no-xdg"));
+      env.PATH = `${stubDir}${path.delimiter}${existingPath}`;
+      for (const [k, v] of Object.entries(overrides)) {
+        if (v === undefined) {
+          delete env[k];
+        } else {
+          env[k] = v;
+        }
+      }
+      return env;
+    };
+
+    const makeFakeInstall = (name: string) => {
+      const dir = path.join(tmpBase, name);
+      fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+      return dir;
+    };
+
+    try {
+      // 1. Before adoption, legacy custom dir with only app config.json survives --purge (purge stays strict)
+      const purgeLegacyConfigDir = path.join(tmpBase, "purge-legacy-config");
+      fs.mkdirSync(purgeLegacyConfigDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(purgeLegacyConfigDir, "config.json"),
+        '{"demoMode":true,"ollamaUrl":"auto"}\n',
+      );
+      const purgeRes = spawnSync("bash", [scriptPath, "--purge"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({ HCC_DATA_DIR: toBashPath(purgeLegacyConfigDir) }),
+      });
+      expect(purgeRes.status).toBe(0);
+      expect(purgeRes.stdout).toContain("refusing to delete");
+      expect(fs.existsSync(path.join(purgeLegacyConfigDir, "config.json"))).toBe(true);
+
+      // 2. Updating a legacy custom dir containing ONLY config.json with app-specific keys succeeds & writes marker
+      const installCfg = makeFakeInstall("install-cfg");
+      const legacyConfigDir = path.join(tmpBase, "legacy-config-only");
+      fs.mkdirSync(legacyConfigDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(legacyConfigDir, "config.json"),
+        '{"demoMode":true,"ollamaUrl":"auto"}\n',
+      );
+      const cfgUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installCfg),
+          HCC_DATA_DIR: toBashPath(legacyConfigDir),
+        }),
+      });
+      expect(cfgUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(legacyConfigDir, ".hcc-managed-data"))).toBe(true);
+
+      // 3. config.json with ONLY demoMode (no other app key) is refused
+      const installDemoOnly = makeFakeInstall("install-demo-only");
+      const demoOnlyDir = path.join(tmpBase, "demo-only");
+      fs.mkdirSync(demoOnlyDir, { recursive: true });
+      fs.writeFileSync(path.join(demoOnlyDir, "config.json"), '{"demoMode":true}\n');
+      const demoOnlyRes = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installDemoOnly),
+          HCC_DATA_DIR: toBashPath(demoOnlyDir),
+        }),
+      });
+      expect(demoOnlyRes.status).not.toBe(0);
+      expect(demoOnlyRes.stderr).toContain("Refusing to adopt pre-existing non-empty directory");
+      expect(fs.existsSync(path.join(demoOnlyDir, ".hcc-managed-data"))).toBe(false);
+
+      // 4. Updating a legacy custom dir containing ONLY demoMode + webhookUrl succeeds
+      const installDemoWebhook = makeFakeInstall("install-demo-webhook");
+      const demoWebhookDir = path.join(tmpBase, "demo-webhook");
+      fs.mkdirSync(demoWebhookDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(demoWebhookDir, "config.json"),
+        '{"demoMode":true,"webhookUrl":"https://example.invalid/hook"}\n',
+      );
+      const demoWebhookRes = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installDemoWebhook),
+          HCC_DATA_DIR: toBashPath(demoWebhookDir),
+        }),
+      });
+      expect(demoWebhookRes.status).toBe(0);
+      expect(fs.existsSync(path.join(demoWebhookDir, ".hcc-managed-data"))).toBe(true);
+
+      // 5. Updating a legacy custom dir containing ONLY one app state file (bots-state.json) succeeds & writes marker
+      const installBots = makeFakeInstall("install-bots");
+      const botsOnlyDir = path.join(tmpBase, "bots-only");
+      fs.mkdirSync(botsOnlyDir, { recursive: true });
+      fs.writeFileSync(path.join(botsOnlyDir, "bots-state.json"), "{}\n");
+      const botsUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installBots),
+          HCC_DATA_DIR: toBashPath(botsOnlyDir),
+        }),
+      });
+      expect(botsUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(botsOnlyDir, ".hcc-managed-data"))).toBe(true);
+
+      // 6. Updating a legacy custom dir containing ONLY a .bak state file succeeds & writes marker
+      const installBak = makeFakeInstall("install-bak");
+      const bakOnlyDir = path.join(tmpBase, "bak-only");
+      fs.mkdirSync(bakOnlyDir, { recursive: true });
+      fs.writeFileSync(path.join(bakOnlyDir, "bots-state.json.bak"), "{}\n");
+      const bakUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installBak),
+          HCC_DATA_DIR: toBashPath(bakOnlyDir),
+        }),
+      });
+      expect(bakUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(bakOnlyDir, ".hcc-managed-data"))).toBe(true);
+
+      // 7. auth.json with sessionSecret and ingestToken (no passphraseHash) succeeds & writes marker
+      const installAuth = makeFakeInstall("install-auth");
+      const authAppDir = path.join(tmpBase, "auth-app");
+      fs.mkdirSync(authAppDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(authAppDir, "auth.json"),
+        '{"version":1,"sessionSecret":"sec","ingestToken":"tok"}\n',
+      );
+      const authUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installAuth),
+          HCC_DATA_DIR: toBashPath(authAppDir),
+        }),
+      });
+      expect(authUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(authAppDir, ".hcc-managed-data"))).toBe(true);
+
+      // 8. Generic/incomplete auth.json is still refused
+      const installAuthPartial = makeFakeInstall("install-auth-partial");
+      const authPartialDir = path.join(tmpBase, "auth-partial");
+      fs.mkdirSync(authPartialDir, { recursive: true });
+      fs.writeFileSync(path.join(authPartialDir, "auth.json"), '{"sessionSecret":"only-one"}\n');
+      const authPartialRes = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installAuthPartial),
+          HCC_DATA_DIR: toBashPath(authPartialDir),
+        }),
+      });
+      expect(authPartialRes.status).not.toBe(0);
+      expect(authPartialRes.stderr).toContain("Refusing to adopt pre-existing non-empty directory");
+      expect(fs.existsSync(path.join(authPartialDir, ".hcc-managed-data"))).toBe(false);
+
+      // 9. Existing install updating its default data dir with only a generic file succeeds & writes marker
+      const installDefault = makeFakeInstall("install-default");
+      const defaultDataDir = path.join(installDefault, "data");
+      fs.mkdirSync(defaultDataDir, { recursive: true });
+      fs.writeFileSync(path.join(defaultDataDir, "notes.txt"), "generic\n");
+      const defaultUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({ HCC_INSTALL_DIR: toBashPath(installDefault) }),
+      });
+      expect(defaultUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(defaultDataDir, ".hcc-managed-data"))).toBe(true);
+
+      // 10. Existing .env naming a custom DATA_DIR (no HCC_DATA_DIR): parses BOM/comments/export/quotes/CR, uses last assignment, writes marker
+      const installEnvCustom = makeFakeInstall("install-env-custom");
+      const envCustomData = path.join(tmpBase, "env-custom-data");
+      fs.mkdirSync(envCustomData, { recursive: true });
+      fs.writeFileSync(path.join(envCustomData, "generic.txt"), "existing\n");
+      const ignoredData = path.join(tmpBase, "ignored-env-data");
+      fs.mkdirSync(ignoredData, { recursive: true });
+      fs.writeFileSync(path.join(ignoredData, "generic.txt"), "ignored\n");
+      fs.writeFileSync(
+        path.join(installEnvCustom, ".env"),
+        [
+          `\uFEFF# DATA_DIR="${toBashPath(ignoredData)}"`,
+          `DATA_DIR='${toBashPath(ignoredData)}'`,
+          `  export DATA_DIR="${toBashPath(envCustomData)}"`,
+          "PORT=3847",
+        ].join("\r\n"),
+      );
+      const envCustomUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({ HCC_INSTALL_DIR: toBashPath(installEnvCustom) }),
+      });
+      expect(envCustomUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(envCustomData, ".hcc-managed-data"))).toBe(true);
+      expect(fs.existsSync(path.join(ignoredData, ".hcc-managed-data"))).toBe(false);
+
+      // 11. Existing .env naming relative DATA_DIR resolves against install dir
+      const installEnvRel = makeFakeInstall("install-env-rel");
+      const relCustomData = path.join(installEnvRel, "custom-rel-data");
+      fs.mkdirSync(relCustomData, { recursive: true });
+      fs.writeFileSync(path.join(relCustomData, "generic.txt"), "relative\n");
+      fs.writeFileSync(path.join(installEnvRel, ".env"), "DATA_DIR=./custom-rel-data\n");
+      const envRelUpdate = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({ HCC_INSTALL_DIR: toBashPath(installEnvRel) }),
+      });
+      expect(envRelUpdate.status).toBe(0);
+      expect(fs.existsSync(path.join(relCustomData, ".hcc-managed-data"))).toBe(true);
+
+      // 12. Existing .env naming custom DATA_DIR + explicit HCC_DATA_DIR pointing to unrelated generic dir -> refused
+      const unrelatedGenericDir = path.join(tmpBase, "unrelated-generic");
+      fs.mkdirSync(unrelatedGenericDir, { recursive: true });
+      fs.writeFileSync(path.join(unrelatedGenericDir, "config.json"), '{"unrelated":true}\n');
+      const explicitOtherRes = spawnSync("bash", [scriptPath, "--update", "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({
+          HCC_INSTALL_DIR: toBashPath(installEnvCustom),
+          HCC_DATA_DIR: toBashPath(unrelatedGenericDir),
+        }),
+      });
+      expect(explicitOtherRes.status).not.toBe(0);
+      expect(explicitOtherRes.stderr).toContain("Refusing to adopt pre-existing non-empty directory");
+      expect(fs.existsSync(path.join(unrelatedGenericDir, ".hcc-managed-data"))).toBe(false);
+
+      // 13. Fresh install (not existing) with generic file in default data dir is refused
+      const freshInstall = path.join(tmpBase, "fresh-install");
+      fs.mkdirSync(path.join(freshInstall, "data"), { recursive: true });
+      fs.writeFileSync(path.join(freshInstall, "data", "notes.txt"), "do not adopt\n");
+      const freshRes = spawnSync("bash", [scriptPath, "--no-serve"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: makeEnv({ HCC_INSTALL_DIR: toBashPath(freshInstall) }),
+      });
+      expect(freshRes.status).not.toBe(0);
+      expect(freshRes.stderr).toContain("Refusing to adopt pre-existing non-empty directory");
+      expect(fs.existsSync(path.join(freshInstall, "data", ".hcc-managed-data"))).toBe(false);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
   it("flags personal emails, real tailnets, real CGNAT IPs, Slack URLs, and SSH keys", () => {
     const emailSample = ["Contact user", "@", "gmail", ".com for help"].join("");
     const tailnetSample = ["https://myhost.", "tail", "ab12cd", ".ts.net"].join("");

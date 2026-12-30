@@ -139,6 +139,150 @@ function Test-SafeDataPurgeTarget([string]$TargetPath) {
   return (Test-HccDataDir $TargetPath)
 }
 
+function Get-EnvDataDir([string]$EnvPath, [string]$BaseInstallDir) {
+  if (-not (Test-Path -LiteralPath $EnvPath -PathType Leaf)) {
+    return ""
+  }
+  try {
+    $raw = [System.IO.File]::ReadAllText($EnvPath, $Utf8NoBom)
+    $hasValue = $false
+    $lastValue = ""
+    foreach ($rawLine in ($raw -split "`r?`n")) {
+      $line = $rawLine.TrimStart([char]0xFEFF).TrimEnd("`r")
+      if ($line -match '^\s*#' -or [string]::IsNullOrWhiteSpace($line)) {
+        continue
+      }
+      if ($line -match '^\s*(?:export\s+)?DATA_DIR\s*=(.*)$') {
+        $hasValue = $true
+        $val = $matches[1].Trim()
+        if ($val.Length -ge 2) {
+          if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+            $val = $val.Substring(1, $val.Length - 2)
+          }
+        }
+        $lastValue = $val
+      }
+    }
+    if (-not $hasValue -or [string]::IsNullOrWhiteSpace($lastValue)) {
+      return ""
+    }
+    if (-not [System.IO.Path]::IsPathRooted($lastValue)) {
+      return (Get-NormalizedPath (Join-Path $BaseInstallDir $lastValue))
+    }
+    return (Get-NormalizedPath $lastValue)
+  } catch {
+    return ""
+  }
+}
+
+function Test-HccConfigEvidence([string]$FilePath) {
+  if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+    return $false
+  }
+  $content = Get-Content -LiteralPath $FilePath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+  if (-not $content) {
+    return $false
+  }
+  if ($content -match '"(ollamaUrl|forceDemoBots|lanDevices|deviceLabels|workspaceChatUrl|workspaceDocsUrl|assistantLaunchUrl|tailscaleTailnet)"\s*:') {
+    return $true
+  }
+  if (($content -match '"demoMode"\s*:') -and ($content -match '"(ollamaUrl|forceDemoBots|lanDevices|deviceLabels|workspaceChatUrl|workspaceDocsUrl|assistantLaunchUrl|webhookUrl|tailscaleTailnet)"\s*:')) {
+    return $true
+  }
+  return $false
+}
+
+function Test-HccAuthEvidence([string]$FilePath) {
+  if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+    return $false
+  }
+  $content = Get-Content -LiteralPath $FilePath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+  if (-not $content) {
+    return $false
+  }
+  return (($content -match '"sessionSecret"\s*:') -and ($content -match '"ingestToken"\s*:'))
+}
+
+function Test-ForbiddenAdoptionTarget([string]$TargetPath) {
+  $norm = Get-NormalizedPath $TargetPath
+  if ([string]::IsNullOrEmpty($norm)) {
+    return $true
+  }
+  $root = [System.IO.Path]::GetPathRoot($norm)
+  if ($norm -ieq $root) {
+    return $true
+  }
+  foreach ($protectedHome in @($env:USERPROFILE, $HOME)) {
+    $homeNorm = Get-NormalizedPath $protectedHome
+    if (-not [string]::IsNullOrEmpty($homeNorm)) {
+      if ($norm -ieq $homeNorm) {
+        return $true
+      }
+      $normWithSep = $norm + [System.IO.Path]::DirectorySeparatorChar
+      if ($homeNorm.StartsWith($normWithSep, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+      }
+    }
+  }
+  $installNorm = Get-NormalizedPath $InstallDir
+  if (-not [string]::IsNullOrEmpty($installNorm) -and ($norm -ieq $installNorm)) {
+    return $true
+  }
+  return $false
+}
+
+function Test-AdoptableHccDataDir([string]$TargetPath) {
+  if (-not (Test-Path -LiteralPath $TargetPath -PathType Container)) {
+    return $false
+  }
+  if (Test-HccDataDir $TargetPath) {
+    return $true
+  }
+  if (Test-ForbiddenAdoptionTarget $TargetPath) {
+    return $false
+  }
+  $norm = Get-NormalizedPath $TargetPath
+  if ($ExistingInstall) {
+    $defaultDataNorm = Get-NormalizedPath (Join-Path $InstallDir "data")
+    if (-not [string]::IsNullOrEmpty($defaultDataNorm) -and ($norm -ieq $defaultDataNorm)) {
+      return $true
+    }
+  }
+  if ($ExistingInstall -and (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+    $envDataDir = Get-EnvDataDir $EnvFile $InstallDir
+    if (-not [string]::IsNullOrEmpty($envDataDir) -and ($norm -ieq $envDataDir)) {
+      return $true
+    }
+  }
+  $pwdNorm = Get-NormalizedPath (Get-Location).ProviderPath
+  if (-not [string]::IsNullOrEmpty($pwdNorm) -and ($norm -ieq $pwdNorm)) {
+    return $false
+  }
+  $stateFiles = @(
+    "bots-state.json",
+    "topology-layout.json",
+    "network-aux.json",
+    "speedtests.json",
+    "terminal-2fa.json",
+    "terminal.disabled",
+    "terminal-audit.jsonl",
+    "webpush-vapid.json",
+    "webpush-subs.json"
+  )
+  foreach ($stateFile in $stateFiles) {
+    if ((Test-Path -LiteralPath (Join-Path $TargetPath $stateFile) -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $TargetPath "$stateFile.bak") -PathType Leaf)) {
+      return $true
+    }
+  }
+  if ((Test-HccConfigEvidence (Join-Path $TargetPath "config.json")) -or (Test-HccConfigEvidence (Join-Path $TargetPath "config.json.bak"))) {
+    return $true
+  }
+  if ((Test-HccAuthEvidence (Join-Path $TargetPath "auth.json")) -or (Test-HccAuthEvidence (Join-Path $TargetPath "auth.json.bak"))) {
+    return $true
+  }
+  return $false
+}
+
 function Stop-ExistingServer {
   if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -221,6 +365,24 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   }
 }
 
+# Detect existing installation BEFORE cloning so a fresh clone is not treated as existing
+$ExistingInstall = $false
+if ($Update -or (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+  $ExistingInstall = $true
+} else {
+  $installPkg = Join-Path $InstallDir "package.json"
+  if ((Test-Path -LiteralPath $installPkg -PathType Leaf) -and ((Get-Content -LiteralPath $installPkg -Raw -Encoding UTF8) -match '"name"\s*:\s*"homelab-command-center"')) {
+    $ExistingInstall = $true
+  }
+}
+
+if ($ExistingInstall -and (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+  $envDataDir = Get-EnvDataDir $EnvFile $InstallDir
+  if (-not [string]::IsNullOrEmpty($envDataDir)) {
+    $DataDir = $envDataDir
+  }
+}
+
 # Clone or update (use current checkout directly when run inside one)
 if ($UsingLocalCheckout -and -not $Update) {
   Write-Log "Installing directly from local checkout at $InstallDir..."
@@ -235,7 +397,7 @@ if ($UsingLocalCheckout -and -not $Update) {
 }
 
 # Prepare data dir (never adopt, mark, or change ACLs on a pre-existing non-empty unrelated dir)
-if ((Test-Path -LiteralPath $DataDir -PathType Container) -and ($null -ne (Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) -and -not (Test-HccDataDir $DataDir)) {
+if ((Test-Path -LiteralPath $DataDir -PathType Container) -and ($null -ne (Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) -and -not (Test-AdoptableHccDataDir $DataDir)) {
   throw "Refusing to adopt pre-existing non-empty directory '$DataDir' as a Homelab Command Center data directory. Choose a new/empty directory or point to an existing Homelab Command Center data directory."
 }
 
