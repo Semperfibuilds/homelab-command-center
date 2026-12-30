@@ -48,7 +48,7 @@ The host diagnostic console is **disabled by default** (`TERMINAL_ENABLED=false`
 ## 4. Local-Only Binding & Private Tailnet Exposure
 
 - Installers (`install.sh` / `install.ps1`) hardcode `127.0.0.1` (`HOSTNAME=127.0.0.1` and `BIND_HOST=127.0.0.1`) with `PORT=3847` and automatically set `TRUST_PROXY=true` when Tailscale Serve is enabled (unless `--no-serve` / `-NoServe`).
-- `docker-compose.yml` binds `127.0.0.1:3847:3847` on the host (setting `HOSTNAME=0.0.0.0` inside the container); Docker users behind Tailscale Serve should set `TRUST_PROXY=true` in `.env`.
+- `docker-compose.yml` binds `127.0.0.1:3847:3847` on the host (setting `HOSTNAME=0.0.0.0` inside the container); Docker users behind Tailscale Serve must set `TRUST_PROXY=true` in `.env`.
 - Installers configure private `tailscale serve --bg 3847` and never run `tailscale funnel`.
 - All 3D models, PBR textures, HDRI lighting maps, and fonts (`Space Grotesk`, `Instrument Sans`, `Geist Mono`) are bundled locally under `public/` with zero external CDN requests.
 
