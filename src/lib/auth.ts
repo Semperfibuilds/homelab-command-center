@@ -1,0 +1,377 @@
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
+import path from "node:path";
+import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
+
+export const SESSION_COOKIE = "hcc_session";
+export const MIN_PASSPHRASE_LENGTH = 12;
+export const MIN_SESSION_SECRET_LENGTH = 32;
+export const MIN_INGEST_TOKEN_LENGTH = 24;
+
+export const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+} as const;
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+const MAX_RATE_LIMIT_KEYS = 2000;
+
+interface StoredAuthRecord {
+  version: 1;
+  passphraseSalt?: string;
+  passphraseHash?: string;
+  sessionSecret: string;
+  ingestToken: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const loginAttempts = new Map<string, number[]>();
+
+export function resetLoginRateLimit(): void {
+  loginAttempts.clear();
+}
+
+export function getClientIp(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  return "127.0.0.1";
+}
+
+export function checkLoginRateLimit(
+  request: Request,
+  now = Date.now(),
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+  const ip = getClientIp(request);
+  const cutoff = now - LOGIN_WINDOW_MS;
+  const recent = (loginAttempts.get(ip) ?? []).filter((ts) => ts > cutoff);
+
+  if (recent.length >= LOGIN_MAX_ATTEMPTS) {
+    const oldest = recent[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + LOGIN_WINDOW_MS - now) / 1000),
+    );
+    loginAttempts.set(ip, recent);
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  recent.push(now);
+  if (loginAttempts.size >= MAX_RATE_LIMIT_KEYS && !loginAttempts.has(ip)) {
+    const firstKey = loginAttempts.keys().next().value;
+    if (firstKey !== undefined) {
+      loginAttempts.delete(firstKey);
+    }
+  }
+  loginAttempts.set(ip, recent);
+  return { allowed: true };
+}
+
+export function isSameOriginRequest(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const forwardedHost = request.headers
+      .get("x-forwarded-host")
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
+    const hostHeader = request.headers.get("host")?.trim().toLowerCase();
+    const urlHost = new URL(request.url).host.toLowerCase();
+    const expectedHost = forwardedHost || hostHeader || urlHost;
+    return originHost === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+export function timingSafeEqualString(left: string, right: string): boolean {
+  const leftHash = createHash("sha256").update(left).digest();
+  const rightHash = createHash("sha256").update(right).digest();
+  return timingSafeEqual(leftHash, rightHash);
+}
+
+export function hashPassphrase(passphrase: string, salt?: string): {
+  salt: string;
+  hash: string;
+} {
+  const resolvedSalt = salt || randomBytes(16).toString("hex");
+  const derived = scryptSync(passphrase, resolvedSalt, 64).toString("hex");
+  return { salt: resolvedSalt, hash: derived };
+}
+
+export function verifyPassphraseHash(
+  passphrase: string,
+  salt: string,
+  expectedHash: string,
+): boolean {
+  try {
+    const derived = scryptSync(passphrase, salt, 64);
+    const expected = Buffer.from(expectedHash, "hex");
+    if (derived.length !== expected.length) return false;
+    return timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function authFilePath(): string {
+  return path.join(getDataDir(), "auth.json");
+}
+
+function ensureStoredAuth(): StoredAuthRecord {
+  const filePath = authFilePath();
+  const existing = readJsonWithRecovery<Partial<StoredAuthRecord> | null>(filePath, null);
+  const now = new Date().toISOString();
+
+  const sessionSecret =
+    typeof existing?.sessionSecret === "string" &&
+    existing.sessionSecret.length >= MIN_SESSION_SECRET_LENGTH
+      ? existing.sessionSecret
+      : randomBytes(32).toString("hex");
+
+  const ingestToken =
+    typeof existing?.ingestToken === "string" &&
+    existing.ingestToken.length >= MIN_INGEST_TOKEN_LENGTH
+      ? existing.ingestToken
+      : randomBytes(24).toString("base64url");
+
+  const record: StoredAuthRecord = {
+    version: 1,
+    passphraseSalt: existing?.passphraseSalt,
+    passphraseHash: existing?.passphraseHash,
+    sessionSecret,
+    ingestToken,
+    createdAt: existing?.createdAt || now,
+    updatedAt: existing?.updatedAt || now,
+  };
+
+  if (
+    !existing ||
+    existing.sessionSecret !== sessionSecret ||
+    existing.ingestToken !== ingestToken
+  ) {
+    atomicWriteJson(filePath, record, { privateFile: true });
+  }
+  return record;
+}
+
+export interface ResolvedAuthState {
+  configured: boolean;
+  needsBootstrap: boolean;
+  passphraseSource: "env" | "file" | "none";
+  sessionSecret: string;
+  ingestToken: string;
+  ingestTokenSource: "env" | "file";
+}
+
+export function getAuthState(): ResolvedAuthState {
+  const stored = ensureStoredAuth();
+  const envPassphrase = process.env.COMMAND_CENTER_PASSPHRASE?.trim() || "";
+  const envSessionSecret = process.env.COMMAND_CENTER_SESSION_SECRET?.trim() || "";
+  const envIngestToken = process.env.COMMAND_CENTER_INGEST_TOKEN?.trim() || "";
+
+  const sessionSecret =
+    envSessionSecret.length >= MIN_SESSION_SECRET_LENGTH
+      ? envSessionSecret
+      : stored.sessionSecret;
+
+  const ingestToken =
+    envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH
+      ? envIngestToken
+      : stored.ingestToken;
+
+  if (envPassphrase.length >= MIN_PASSPHRASE_LENGTH) {
+    return {
+      configured: true,
+      needsBootstrap: false,
+      passphraseSource: "env",
+      sessionSecret,
+      ingestToken,
+      ingestTokenSource: envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH ? "env" : "file",
+    };
+  }
+
+  if (stored.passphraseSalt && stored.passphraseHash) {
+    return {
+      configured: true,
+      needsBootstrap: false,
+      passphraseSource: "file",
+      sessionSecret,
+      ingestToken,
+      ingestTokenSource: envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH ? "env" : "file",
+    };
+  }
+
+  return {
+    configured: false,
+    needsBootstrap: true,
+    passphraseSource: "none",
+    sessionSecret,
+    ingestToken,
+    ingestTokenSource: envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH ? "env" : "file",
+  };
+}
+
+export function bootstrapPassphrase(passphrase: string): {
+  ok: boolean;
+  error?: string;
+} {
+  const state = getAuthState();
+  if (!state.needsBootstrap) {
+    return { ok: false, error: "Authentication is already configured" };
+  }
+  const clean = passphrase.trim();
+  if (clean.length < MIN_PASSPHRASE_LENGTH) {
+    return {
+      ok: false,
+      error: `Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters`,
+    };
+  }
+  const stored = ensureStoredAuth();
+  const { salt, hash } = hashPassphrase(clean);
+  stored.passphraseSalt = salt;
+  stored.passphraseHash = hash;
+  stored.updatedAt = new Date().toISOString();
+  atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+  return { ok: true };
+}
+
+export function verifyPassphrase(candidate: string): boolean {
+  const envPassphrase = process.env.COMMAND_CENTER_PASSPHRASE?.trim() || "";
+  if (envPassphrase.length >= MIN_PASSPHRASE_LENGTH) {
+    return timingSafeEqualString(candidate, envPassphrase);
+  }
+  const stored = ensureStoredAuth();
+  if (!stored.passphraseSalt || !stored.passphraseHash) {
+    return false;
+  }
+  return verifyPassphraseHash(candidate, stored.passphraseSalt, stored.passphraseHash);
+}
+
+export function rotateIngestToken(): string {
+  const stored = ensureStoredAuth();
+  stored.ingestToken = randomBytes(24).toString("base64url");
+  stored.updatedAt = new Date().toISOString();
+  atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+  return stored.ingestToken;
+}
+
+function encodePayload(payload: object): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function sign(payload: string, secret: string): string {
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+export function createSessionToken(secret: string, now = Date.now()): string {
+  const payload = encodePayload({ v: 1, iat: now, exp: now + SESSION_TTL_MS });
+  return `${payload}.${sign(payload, secret)}`;
+}
+
+export function verifySessionToken(
+  token: string | undefined,
+  secret: string,
+  now = Date.now(),
+): boolean {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payload, signature] = parts;
+  if (!payload || !signature) return false;
+  const expected = sign(payload, secret);
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length) return false;
+  if (!timingSafeEqual(sigBuf, expBuf)) return false;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8"),
+    ) as { v?: unknown; exp?: unknown };
+    return parsed.v === 1 && typeof parsed.exp === "number" && parsed.exp > now;
+  } catch {
+    return false;
+  }
+}
+
+export function readCookie(request: Request, name: string): string | undefined {
+  const header = request.headers.get("cookie");
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(trimmed.slice(eq + 1));
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function requestIsHttps(request: Request): boolean {
+  const forwarded = request.headers.get("x-forwarded-proto");
+  if (forwarded) {
+    return forwarded.split(",")[0]?.trim() === "https";
+  }
+  try {
+    return new URL(request.url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function sessionCookieOptions(request?: Request) {
+  const https = request ? requestIsHttps(request) : false;
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env.NODE_ENV === "production" && https,
+    path: "/",
+    maxAge: SESSION_TTL_MS / 1000,
+  };
+}
+
+export function isAuthenticatedRequest(request: Request): boolean {
+  const state = getAuthState();
+  if (!state.configured) return false;
+  const token = readCookie(request, SESSION_COOKIE);
+  return verifySessionToken(token, state.sessionSecret);
+}
+
+export function readBearerToken(request: Request): string | null {
+  const header = request.headers.get("authorization")?.trim();
+  if (!header) return null;
+  const match = /^bearer\s+(\S+)$/i.exec(header);
+  return match?.[1] ?? null;
+}
+
+export function verifyIngestRequest(request: Request): boolean {
+  const provided = readBearerToken(request);
+  if (!provided) return false;
+  const state = getAuthState();
+  return timingSafeEqualString(provided, state.ingestToken);
+}
+
+export function maskSecret(value: string): string {
+  if (!value) return "";
+  if (value.length <= 8) return "••••••••";
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`;
+}

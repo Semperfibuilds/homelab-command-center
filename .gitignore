@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+build/
+next-env.d.ts
+*.tsbuildinfo
+
+# Runtime data & secrets (never commit!)
+data/
+.env
+.env.*
+!.env.example
+config.json
+
+# Test / verification artifacts
+artifacts/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
