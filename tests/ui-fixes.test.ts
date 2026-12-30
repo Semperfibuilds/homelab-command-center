@@ -216,6 +216,8 @@ describe("Regression tests for low-severity findings L-02, L-05, L-06, and L-07"
     expect(src).toContain("object-src 'none'");
     expect(src).toContain("default-src 'self'");
     expect(src).toContain("worker-src 'self' blob:");
+    expect(src).toContain("'wasm-unsafe-eval'");
+    expect(src).not.toContain("'unsafe-eval'");
   });
 
   it("L-05: checks git command status/errors in privacy-scan.mjs instead of silently swallowing", () => {
