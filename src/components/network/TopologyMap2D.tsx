@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HomelabDevice, TopologyLayout, TopologyPosition } from "@/lib/types";
 
 function edgeColor(dev: HomelabDevice): string {
@@ -37,11 +37,23 @@ export function TopologyMap2D({
   onSelectDevice: (id: string) => void;
 }) {
   const [overrides, setOverrides] = useState<Record<string, TopologyPosition>>({});
-  const [revision, setRevision] = useState(topology.revision);
+  const [savedRevision, setSavedRevision] = useState<number>(topology.revision);
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "idle">("idle");
+  const revisionRef = useRef<number>(topology.revision);
   const draggingIdRef = useRef<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const lastSavedSigRef = useRef<string>(JSON.stringify(topology.positions));
+
+  // Sync revision & baseline positions when polling delivers a newer layout from the server.
+  // Never calls persistPositions, preserving zero idle autosaves.
+  useEffect(() => {
+    if (topology.revision > revisionRef.current) {
+      revisionRef.current = topology.revision;
+      if (!draggingIdRef.current) {
+        lastSavedSigRef.current = JSON.stringify(topology.positions);
+      }
+    }
+  }, [topology.revision, topology.positions]);
 
   const positions = useMemo<Record<string, TopologyPosition>>(
     () => ({
@@ -58,29 +70,42 @@ export function TopologyMap2D({
       if (sig === lastSavedSigRef.current) return;
       setSaveStatus("saving");
       try {
-        const res = await fetch("/api/network/topology", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            positions: nextPositions,
-            expectedRevision: revision,
-          }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { layout?: TopologyLayout };
-          if (data.layout) {
-            setRevision(data.layout.revision);
-            lastSavedSigRef.current = JSON.stringify(data.layout.positions);
+        let expectedRevision = revisionRef.current;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const res = await fetch("/api/network/topology", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              positions: nextPositions,
+              expectedRevision,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { layout?: TopologyLayout };
+            if (data.layout) {
+              revisionRef.current = data.layout.revision;
+              setSavedRevision(data.layout.revision);
+              lastSavedSigRef.current = JSON.stringify(data.layout.positions);
+            }
+            setSaveStatus("saved");
+            return;
           }
-          setSaveStatus("saved");
-        } else {
+          if (res.status === 409 && attempt === 0) {
+            const data = (await res.json()) as { layout?: TopologyLayout };
+            if (data.layout && typeof data.layout.revision === "number") {
+              revisionRef.current = data.layout.revision;
+              expectedRevision = data.layout.revision;
+              continue;
+            }
+          }
           setSaveStatus("idle");
+          return;
         }
       } catch {
         setSaveStatus("idle");
       }
     },
-    [revision],
+    [],
   );
 
   const handlePointerMove = (ev: React.PointerEvent<SVGSVGElement>) => {
@@ -130,7 +155,7 @@ export function TopologyMap2D({
             {saveStatus === "saving"
               ? "Saving layout…"
               : saveStatus === "saved"
-                ? `Saved (v${revision})`
+                ? `Saved (v${Math.max(savedRevision, topology.revision)})`
                 : "Drag nodes to arrange"}
           </span>
           <button

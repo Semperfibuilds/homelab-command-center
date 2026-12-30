@@ -94,12 +94,16 @@ function normalizeBotAlert(raw: Record<string, unknown>, index: number): BotAler
 }
 
 function normalizeBot(raw: Record<string, unknown>, index: number): Bot {
-  const id = asString(raw.id).trim();
-  const slug = asString(raw.slug, id)
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-|-$/g, "") || id;
-  const name = asString(raw.name, slug || id);
+  const rawId = asString(raw.id).trim();
+  const rawName = asString(raw.name).trim();
+  const slugSource = asString(raw.slug).trim() || rawId || rawName || `bot-${index + 1}`;
+  const slug =
+    slugSource
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-|-$/g, "") || `bot-${index + 1}`;
+  const id = rawId || slug;
+  const name = rawName || slug || id;
   const division = asString(raw.division, "command").trim() || "command";
   const structure = isRecord(raw.structure) ? raw.structure : {};
 
@@ -344,10 +348,10 @@ export function assertBotIngestPayload(value: unknown): CommandCenterState {
   if (!isRecord(value)) {
     throw new Error("Payload must be a JSON object");
   }
-  if (value.schemaVersion !== "1.0") {
+  if (value.schemaVersion !== undefined && value.schemaVersion !== "1.0") {
     throw new Error('schemaVersion must be "1.0"');
   }
-  if (!isValidDateString(value.generatedAt)) {
+  if (value.generatedAt !== undefined && !isValidDateString(value.generatedAt)) {
     throw new Error("generatedAt must be a valid ISO-8601 timestamp string");
   }
   if (!Array.isArray(value.bots)) {
@@ -356,8 +360,12 @@ export function assertBotIngestPayload(value: unknown): CommandCenterState {
   if (value.bots.length > 200) {
     throw new Error("bots array exceeds maximum supported size (200)");
   }
-  if (!value.bots.every((bot) => isRecord(bot) && isNonEmptyString(bot.id))) {
-    throw new Error("each bot must be an object with a non-empty string id");
+  if (
+    !value.bots.every(
+      (bot) => isRecord(bot) && (isNonEmptyString(bot.name) || isNonEmptyString(bot.id)),
+    )
+  ) {
+    throw new Error("each bot must be an object with a non-empty string name (or id)");
   }
   if (
     value.needsYou !== undefined &&
@@ -416,10 +424,14 @@ export function assertBotIngestPayload(value: unknown): CommandCenterState {
   const summarySource = isRecord(value.fleetSummary) ? value.fleetSummary : {};
   const fleetSummary = deriveSummary(bots, needsYou, mailbox, summarySource);
 
+  const generatedAt = isValidDateString(value.generatedAt)
+    ? value.generatedAt.trim()
+    : new Date().toISOString();
+
   return {
     schemaVersion: "1.0",
-    generatedAt: asString(value.generatedAt),
-    generatedAtLocal: asString(value.generatedAtLocal, asString(value.generatedAt)),
+    generatedAt,
+    generatedAtLocal: asString(value.generatedAtLocal, generatedAt),
     fleetSummary,
     divisions,
     bots,

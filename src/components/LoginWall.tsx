@@ -20,8 +20,8 @@ export function LoginWall({
     setError(null);
 
     if (needsBootstrap) {
-      if (passphrase.trim().length < 10) {
-        setError("Choose a passphrase of at least 10 characters.");
+      if (passphrase.trim().length < 12) {
+        setError("Choose a passphrase of at least 12 characters.");
         return;
       }
       if (passphrase !== confirm) {
@@ -72,7 +72,7 @@ export function LoginWall({
 
         <p className="mt-4 text-xs leading-relaxed text-[var(--text-soft)]">
           {needsBootstrap
-            ? "No default password exists. Create a strong passphrase (10+ characters) to protect all API reads, network controls, and bot telemetry. Your session secret and bot ingest token are generated automatically and stored with 0600 permissions."
+            ? "No default password exists. Create a strong passphrase (12+ characters) to protect all API reads, network controls, and bot telemetry. Your session secret and bot ingest token are generated automatically and stored with 0600 permissions."
             : "Enter your operator passphrase to unlock network telemetry, device controls, and the 3D bot office."}
         </p>
 

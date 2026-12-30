@@ -179,6 +179,35 @@ function queryLocalSocket(socketPath: string): Promise<RawTailscaleStatus | null
   });
 }
 
+async function queryTailscaleServeStatus(
+  preferredBin?: string,
+): Promise<{ serveActive: boolean; serveUrl: string | null; funnelActive: boolean }> {
+  const bins = preferredBin
+    ? [preferredBin, ...TAILSCALE_BIN_CANDIDATES.filter((b) => b !== preferredBin)]
+    : TAILSCALE_BIN_CANDIDATES;
+
+  for (const bin of bins) {
+    try {
+      const serveOut = await execFileAsync(bin, ["serve", "status", "--json"], {
+        timeout: 3000,
+        windowsHide: true,
+      });
+      const serveJson = JSON.parse(serveOut.stdout) as {
+        Web?: Record<string, unknown>;
+        AllowFunnel?: Record<string, boolean>;
+      };
+      const webKeys = Object.keys(serveJson.Web ?? {});
+      const serveActive = webKeys.length > 0;
+      const serveUrl = serveActive ? `https://${webKeys[0]}/` : null;
+      const funnelActive = Object.values(serveJson.AllowFunnel ?? {}).some(Boolean);
+      return { serveActive, serveUrl, funnelActive };
+    } catch {
+      continue;
+    }
+  }
+  return { serveActive: false, serveUrl: null, funnelActive: false };
+}
+
 async function queryTailscaleCli(): Promise<{
   status: RawTailscaleStatus | null;
   serveActive: boolean;
@@ -192,28 +221,8 @@ async function queryTailscaleCli(): Promise<{
         windowsHide: true,
       });
       const status = JSON.parse(stdout) as RawTailscaleStatus;
-      let serveActive = false;
-      let serveUrl: string | null = null;
-      let funnelActive = false;
-      try {
-        const serveOut = await execFileAsync(bin, ["serve", "status", "--json"], {
-          timeout: 3000,
-          windowsHide: true,
-        });
-        const serveJson = JSON.parse(serveOut.stdout) as {
-          Web?: Record<string, unknown>;
-          AllowFunnel?: Record<string, boolean>;
-        };
-        const webKeys = Object.keys(serveJson.Web ?? {});
-        if (webKeys.length > 0) {
-          serveActive = true;
-          serveUrl = `https://${webKeys[0]}/`;
-        }
-        funnelActive = Object.values(serveJson.AllowFunnel ?? {}).some(Boolean);
-      } catch {
-        // Serve status optional
-      }
-      return { status, serveActive, serveUrl, funnelActive };
+      const serve = await queryTailscaleServeStatus(bin);
+      return { status, ...serve };
     } catch {
       continue;
     }
@@ -316,15 +325,18 @@ export async function detectTailscaleNetwork(
         devices.push(normalizePeer(peer, false, deviceLabels));
       }
       const tailnet = status.MagicDNSSuffix || "tailnet.ts.net";
+      const serve = await queryTailscaleServeStatus();
       return {
         detection: {
           connected: true,
           method: "socket",
           tailnet,
           selfHost: status.Self.HostName || os.hostname(),
-          serveActive: false,
-          serveUrl: status.Self.DNSName ? `https://${status.Self.DNSName.replace(/\.$/, "")}/` : null,
-          funnelActive: false,
+          serveActive: serve.serveActive,
+          serveUrl:
+            serve.serveUrl ||
+            (status.Self.DNSName ? `https://${status.Self.DNSName.replace(/\.$/, "")}/` : null),
+          funnelActive: serve.funnelActive,
           peerCount: devices.length,
           detail: `Auto-detected ${devices.length} devices via local tailscaled socket.`,
         },
@@ -479,25 +491,22 @@ export async function pingIpAddress(ip: string): Promise<{
   }
 }
 
-export async function probeOllama(setting: string): Promise<OllamaStatus> {
-  const clean = (setting || "auto").trim();
-  if (clean.toLowerCase() === "off" || clean.toLowerCase() === "none") {
-    return { available: false, url: "", hostLabel: "", models: [], lastSpeedTest: null };
-  }
-  const baseUrl =
-    clean.toLowerCase() === "auto" ? "http://127.0.0.1:11434" : clean.replace(/\/$/, "");
-
+async function probeSingleOllama(
+  baseUrl: string,
+  hostLabelOverride?: string,
+  timeoutMs = 2000,
+): Promise<OllamaStatus | null> {
   try {
     const parsed = new URL(baseUrl);
     if (!["http:", "https:"].includes(parsed.protocol)) {
-      return { available: false, url: "", hostLabel: "", models: [], lastSpeedTest: null };
+      return null;
     }
     const [tagsRes, psRes] = await Promise.all([
-      fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(2000) }),
-      fetch(`${baseUrl}/api/ps`, { signal: AbortSignal.timeout(2000) }).catch(() => null),
+      fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) }),
+      fetch(`${baseUrl}/api/ps`, { signal: AbortSignal.timeout(timeoutMs) }).catch(() => null),
     ]);
     if (!tagsRes.ok) {
-      return { available: false, url: baseUrl, hostLabel: parsed.hostname, models: [], lastSpeedTest: null };
+      return null;
     }
     const tagsJson = (await tagsRes.json()) as {
       models?: { name?: string; size?: number; details?: { quantization_level?: string } }[];
@@ -518,11 +527,62 @@ export async function probeOllama(setting: string): Promise<OllamaStatus> {
     return {
       available: true,
       url: baseUrl,
-      hostLabel: parsed.hostname === "127.0.0.1" ? os.hostname() : parsed.hostname,
+      hostLabel:
+        hostLabelOverride ||
+        (parsed.hostname === "127.0.0.1" ? os.hostname() : parsed.hostname),
       models,
       lastSpeedTest: null,
     };
   } catch {
-    return { available: false, url: baseUrl, hostLabel: "", models: [], lastSpeedTest: null };
+    return null;
   }
+}
+
+export async function probeOllama(
+  setting: string,
+  peerCandidates: { ip: string; name?: string }[] = [],
+): Promise<OllamaStatus> {
+  const clean = (setting || "auto").trim();
+  if (clean.toLowerCase() === "off" || clean.toLowerCase() === "none") {
+    return { available: false, url: "", hostLabel: "", models: [], lastSpeedTest: null };
+  }
+
+  if (clean.toLowerCase() !== "auto") {
+    const explicitUrl = clean.replace(/\/$/, "");
+    const hit = await probeSingleOllama(explicitUrl);
+    if (hit) return hit;
+    try {
+      const parsed = new URL(explicitUrl);
+      return { available: false, url: explicitUrl, hostLabel: parsed.hostname, models: [], lastSpeedTest: null };
+    } catch {
+      return { available: false, url: "", hostLabel: "", models: [], lastSpeedTest: null };
+    }
+  }
+
+  // Auto mode: check localhost first, then probe online Tailscale peers on port 11434.
+  const localHit = await probeSingleOllama("http://127.0.0.1:11434", undefined, 1200);
+  if (localHit) return localHit;
+
+  const validPeers = peerCandidates
+    .filter((p) => p.ip && /^[0-9a-fA-F.:]+$/.test(p.ip) && p.ip !== "127.0.0.1")
+    .slice(0, 6);
+
+  if (validPeers.length > 0) {
+    const peerResults = await Promise.all(
+      validPeers.map((peer) => {
+        const host = peer.ip.includes(":") ? `[${peer.ip}]` : peer.ip;
+        return probeSingleOllama(`http://${host}:11434`, peer.name || peer.ip, 1200);
+      }),
+    );
+    const firstPeer = peerResults.find((res) => res !== null);
+    if (firstPeer) return firstPeer;
+  }
+
+  return {
+    available: false,
+    url: "http://127.0.0.1:11434",
+    hostLabel: os.hostname(),
+    models: [],
+    lastSpeedTest: null,
+  };
 }

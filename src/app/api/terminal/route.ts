@@ -12,6 +12,7 @@ import {
   appendTerminalAudit,
   enrollTotp,
   getTerminalStatus,
+  getTotpRecord,
   isTerminalFeatureEnabled,
   isTerminalKilled,
   revokeTerminalSession,
@@ -95,6 +96,29 @@ export async function POST(request: Request) {
   const termCookie = readCookie(request, TERMINAL_COOKIE);
 
   if (body.action === "enroll") {
+    // Prevent re-enrollment from discarding an existing TOTP secret or bypassing persisted lockout.
+    const existing = getTotpRecord();
+    if (existing) {
+      const hasUnlockedSession = validateTerminalSession(termCookie);
+      if (!hasUnlockedSession) {
+        if (!body.code) {
+          return NextResponse.json(
+            {
+              error:
+                "2FA is already enrolled. Unlock the terminal or provide a valid current 6-digit code to re-enroll.",
+            },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+        const check = verifyTerminalTotp(String(body.code));
+        if (!check.ok) {
+          return NextResponse.json(
+            { error: check.error, lockedUntilMs: check.lockedUntilMs },
+            { status: check.lockedUntilMs ? 429 : 401, headers: NO_STORE_HEADERS },
+          );
+        }
+      }
+    }
     const account =
       typeof body.account === "string" && body.account.trim()
         ? body.account.trim().slice(0, 80)

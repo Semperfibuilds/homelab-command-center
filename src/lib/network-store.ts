@@ -1,4 +1,5 @@
 import path from "node:path";
+import { dispatchAlertNotifications } from "./alerts-dispatch";
 import { getRuntimeConfig } from "./config-store";
 import { buildDemoNetworkState } from "./demo-data";
 import { getSpeedTestHistory } from "./speedtest";
@@ -160,10 +161,11 @@ export async function getNetworkState(): Promise<NetworkState> {
     };
   }
 
-  const [tsResult, ollama] = await Promise.all([
-    detectTailscaleNetwork(config.deviceLabels, config.tailscaleTailnet),
-    probeOllama(config.ollamaUrl),
-  ]);
+  const tsResult = await detectTailscaleNetwork(config.deviceLabels, config.tailscaleTailnet);
+  const peerOllamaCandidates = tsResult.devices
+    .filter((d) => d.online && !d.isSelf && d.ip)
+    .map((d) => ({ ip: d.ip, name: d.name }));
+  const ollama = await probeOllama(config.ollamaUrl, peerOllamaCandidates);
   const host = collectLocalHostStats();
 
   const devices: HomelabDevice[] = [...tsResult.devices];
@@ -236,42 +238,75 @@ export async function getNetworkState(): Promise<NetworkState> {
   aux.history = aux.history.slice(-120);
 
   // Consecutive-failure alert gating (2 consecutive offline samples before alerting)
+  // Preserve acknowledged state and original timestamp across polls while the condition stays active.
+  const prevAlertsById = new Map<string, NetworkAlert>();
+  for (const existing of aux.alerts) {
+    prevAlertsById.set(existing.id, existing);
+  }
+
   const alerts: NetworkAlert[] = [];
+  const newlyTriggered: NetworkAlert[] = [];
+
   for (const dev of devices) {
     if (!dev.online && !dev.isSelf) {
       aux.consecutiveFailures[dev.id] = (aux.consecutiveFailures[dev.id] ?? 0) + 1;
       const mutedUntil = aux.mutedDevices[dev.id];
       const isMuted = mutedUntil ? Date.parse(mutedUntil) > Date.now() : false;
       if (aux.consecutiveFailures[dev.id]! >= 2 && !isMuted) {
-        alerts.push({
-          id: `net-offline-${dev.id}`,
+        const alertId = `net-offline-${dev.id}`;
+        const prev = prevAlertsById.get(alertId);
+        const alert: NetworkAlert = {
+          id: alertId,
           deviceId: dev.id,
           deviceName: dev.name,
           title: `${dev.name} is offline`,
           summary: `Observed offline for ${aux.consecutiveFailures[dev.id]} consecutive polls.`,
           severity: "warning",
-          ts: nowIso,
-          acknowledged: false,
-        });
+          ts: prev?.ts ?? nowIso,
+          acknowledged: prev?.acknowledged ?? false,
+        };
+        alerts.push(alert);
+        if (!prev) newlyTriggered.push(alert);
       }
     } else {
       aux.consecutiveFailures[dev.id] = 0;
     }
     if (typeof dev.keyExpiryDays === "number" && dev.keyExpiryDays <= 14) {
-      alerts.push({
-        id: `net-key-${dev.id}`,
+      const alertId = `net-key-${dev.id}`;
+      const prev = prevAlertsById.get(alertId);
+      const alert: NetworkAlert = {
+        id: alertId,
         deviceId: dev.id,
         deviceName: dev.name,
         title: `Tailscale key expires in ${dev.keyExpiryDays}d`,
         summary: `Re-authenticate ${dev.name} on Tailscale before expiry.`,
         severity: dev.keyExpiryDays <= 3 ? "critical" : "warning",
-        ts: nowIso,
-        acknowledged: false,
-      });
+        ts: prev?.ts ?? nowIso,
+        acknowledged: prev?.acknowledged ?? false,
+      };
+      alerts.push(alert);
+      if (!prev) newlyTriggered.push(alert);
     }
   }
   aux.alerts = alerts;
   atomicWriteJson(auxPath(), aux);
+
+  if (newlyTriggered.length > 0) {
+    void dispatchAlertNotifications({
+      source: "network",
+      title:
+        newlyTriggered.length === 1
+          ? newlyTriggered[0]!.title
+          : `${newlyTriggered.length} new network alerts`,
+      summary: newlyTriggered.map((a) => a.title).join("; "),
+      count: newlyTriggered.length,
+      items: newlyTriggered.map((a) => ({
+        id: a.id,
+        title: a.title,
+        severity: a.severity,
+      })),
+    });
+  }
 
   // Default circular layout for newly discovered devices
   const defaultPositions: Record<string, TopologyPosition> = {};

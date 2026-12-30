@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { POST as bootstrapPost } from "@/app/api/auth/bootstrap/route";
-import { GET as terminalGet } from "@/app/api/terminal/route";
+import { GET as terminalGet, POST as terminalPost } from "@/app/api/terminal/route";
 import {
   computeTotpCode,
   enrollTotp,
@@ -89,5 +89,34 @@ describe("Terminal 2FA TOTP persistent lockout & replay protection", () => {
       }),
     );
     expect(funnelRes.status).toBe(403);
+
+    // First-time enrollment works, but subsequent re-enrollment without unlock/code is blocked
+    const firstEnroll = await terminalPost(
+      new Request("http://127.0.0.1:3847/api/terminal", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookiePair,
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ action: "enroll" }),
+      }),
+    );
+    expect(firstEnroll.status).toBe(200);
+
+    const bypassEnroll = await terminalPost(
+      new Request("http://127.0.0.1:3847/api/terminal", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookiePair,
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ action: "enroll" }),
+      }),
+    );
+    expect(bypassEnroll.status).toBe(403);
   });
 });

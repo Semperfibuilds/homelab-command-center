@@ -20,6 +20,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$UsingLocalCheckout = $false
+if (-not $PSBoundParameters.ContainsKey("InstallDir") -and $PSScriptRoot) {
+  $LocalPkg = Join-Path $PSScriptRoot "package.json"
+  $LocalPage = Join-Path $PSScriptRoot "src\app\page.tsx"
+  if ((Test-Path $LocalPkg) -and (Test-Path $LocalPage)) {
+    $InstallDir = $PSScriptRoot
+    $UsingLocalCheckout = $true
+  }
+}
 $DataDir = Join-Path $InstallDir "data"
 $EnvFile = Join-Path $InstallDir ".env"
 $TaskName = "HomelabCommandCenter"
@@ -74,8 +83,10 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   }
 }
 
-# Clone or update
-if (Test-Path (Join-Path $InstallDir ".git")) {
+# Clone or update (use current checkout directly when run inside one)
+if ($UsingLocalCheckout -and -not $Update) {
+  Write-Log "Installing directly from local checkout at $InstallDir..."
+} elseif (Test-Path (Join-Path $InstallDir ".git")) {
   Write-Log "Updating existing repository in $InstallDir..."
   Invoke-Step "git -C $InstallDir pull --ff-only" { git -C $InstallDir pull --ff-only }
 } elseif ($Update) {
@@ -91,7 +102,7 @@ Invoke-Step "Create data directory $DataDir" {
 
 if (-not (Test-Path $EnvFile)) {
   Write-Log "Generating secure .env file..."
-  Invoke-Step "Write $EnvFile with random SESSION_SECRET and BOT_INGEST_TOKEN" {
+  Invoke-Step "Write $EnvFile with random COMMAND_CENTER_SESSION_SECRET and COMMAND_CENTER_INGEST_TOKEN" {
     $sessionSecret = node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
     $ingestToken = "hcc_" + (node -e "console.log(require('crypto').randomBytes(24).toString('hex'))")
     $demoFlag = if ($Demo) { "true" } else { "false" }
@@ -100,8 +111,8 @@ HOST=127.0.0.1
 PORT=$Port
 DATA_DIR=$DataDir
 DEMO_MODE=$demoFlag
-SESSION_SECRET=$sessionSecret
-BOT_INGEST_TOKEN=$ingestToken
+COMMAND_CENTER_SESSION_SECRET=$sessionSecret
+COMMAND_CENTER_INGEST_TOKEN=$ingestToken
 TERMINAL_ENABLED=false
 "@ | Set-Content -Path $EnvFile -Encoding UTF8
   }

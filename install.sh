@@ -5,7 +5,14 @@ set -euo pipefail
 # Binds locally to 127.0.0.1:3847 and optionally exposes privately via Tailscale Serve (never Funnel).
 
 REPO_URL="${HCC_REPO_URL:-https://github.com/Semperfibuilds/homelab-command-center.git}"
-INSTALL_DIR="${HCC_INSTALL_DIR:-$HOME/.homelab-command-center}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+USING_LOCAL_CHECKOUT=0
+if [[ -z "${HCC_INSTALL_DIR:-}" && -f "$SCRIPT_DIR/package.json" && -f "$SCRIPT_DIR/src/app/page.tsx" ]]; then
+  INSTALL_DIR="$SCRIPT_DIR"
+  USING_LOCAL_CHECKOUT=1
+else
+  INSTALL_DIR="${HCC_INSTALL_DIR:-$HOME/.homelab-command-center}"
+fi
 DATA_DIR="${HCC_DATA_DIR:-$INSTALL_DIR/data}"
 PORT="${HCC_PORT:-3847}"
 
@@ -105,8 +112,10 @@ if command -v node >/dev/null 2>&1; then
   fi
 fi
 
-# Clone or update repository
-if [[ -d "$INSTALL_DIR/.git" ]]; then
+# Clone or update repository (use current checkout directly when run inside one)
+if [[ "$USING_LOCAL_CHECKOUT" -eq 1 && "$UPDATE_ONLY" -eq 0 ]]; then
+  log "Installing directly from local checkout at $INSTALL_DIR..."
+elif [[ -d "$INSTALL_DIR/.git" ]]; then
   log "Updating existing installation in $INSTALL_DIR..."
   run_cmd git -C "$INSTALL_DIR" pull --ff-only
 elif [[ "$UPDATE_ONLY" -eq 1 ]]; then
@@ -134,8 +143,8 @@ HOST=127.0.0.1
 PORT=$PORT
 DATA_DIR=$DATA_DIR
 DEMO_MODE=$([[ "$DEMO_MODE" -eq 1 ]] && echo "true" || echo "false")
-SESSION_SECRET=$SESSION_SECRET
-BOT_INGEST_TOKEN=$INGEST_TOKEN
+COMMAND_CENTER_SESSION_SECRET=$SESSION_SECRET
+COMMAND_CENTER_INGEST_TOKEN=$INGEST_TOKEN
 TERMINAL_ENABLED=false
 EOF
     chmod 600 "$ENV_FILE"
@@ -186,6 +195,9 @@ WantedBy=default.target
 EOF
     systemctl --user daemon-reload
     systemctl --user enable --now homelab-command-center.service
+    if command -v loginctl >/dev/null 2>&1; then
+      loginctl enable-linger "$USER" 2>/dev/null || log "Note: run 'sudo loginctl enable-linger $USER' so the user service stays running after logout/reboot."
+    fi
   fi
 elif [[ "$OS" == "Darwin" ]]; then
   log "Configuring macOS LaunchAgent..."

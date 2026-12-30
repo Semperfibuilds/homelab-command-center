@@ -8,7 +8,15 @@ import { POST as networkPingPost } from "@/app/api/network/ping/route";
 import { GET as setupGet } from "@/app/api/setup/route";
 import { POST as bootstrapPost } from "@/app/api/auth/bootstrap/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
-import { getAuthState, SESSION_COOKIE } from "@/lib/auth";
+import {
+  checkLoginRateLimit,
+  getAuthState,
+  resetLoginRateLimit,
+  rotateIngestToken,
+  SESSION_COOKIE,
+  verifyIngestRequest,
+  verifyPassphrase,
+} from "@/lib/auth";
 
 let tmpDir = "";
 
@@ -17,8 +25,13 @@ beforeEach(() => {
   process.env.DATA_DIR = tmpDir;
   process.env.DEMO_MODE = "true";
   delete process.env.DASHBOARD_PASSPHRASE;
+  delete process.env.COMMAND_CENTER_PASSPHRASE;
   delete process.env.SESSION_SECRET;
+  delete process.env.COMMAND_CENTER_SESSION_SECRET;
   delete process.env.BOT_INGEST_TOKEN;
+  delete process.env.COMMAND_CENTER_INGEST_TOKEN;
+  delete process.env.TRUST_PROXY;
+  resetLoginRateLimit();
 });
 
 afterEach(() => {
@@ -121,5 +134,60 @@ describe("Auth & unauthenticated endpoint protection", () => {
       }),
     );
     expect(botsOk.status).toBe(200);
+
+    // Leading/trailing whitespace is trimmed consistently with bootstrap
+    expect(verifyPassphrase("  aurora-secure-passphrase-2026  ")).toBe(true);
+  });
+
+  it("supersedes env ingest token immediately on rotation and ignores spoofed forwarded IP headers", () => {
+    process.env.COMMAND_CENTER_INGEST_TOKEN = "env_token_value_at_least_24_chars_long";
+    const before = getAuthState();
+    expect(before.ingestTokenSource).toBe("env");
+    expect(
+      verifyIngestRequest(
+        new Request("http://127.0.0.1:3847/api/bots/ingest", {
+          headers: { Authorization: `Bearer ${before.ingestToken}` },
+        }),
+      ),
+    ).toBe(true);
+
+    const rotated = rotateIngestToken();
+    const after = getAuthState();
+    expect(after.ingestToken).toBe(rotated);
+    expect(after.ingestTokenSource).toBe("file");
+    expect(
+      verifyIngestRequest(
+        new Request("http://127.0.0.1:3847/api/bots/ingest", {
+          headers: { Authorization: `Bearer ${before.ingestToken}` },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      verifyIngestRequest(
+        new Request("http://127.0.0.1:3847/api/bots/ingest", {
+          headers: { Authorization: `Bearer ${rotated}` },
+        }),
+      ),
+    ).toBe(true);
+
+    // Spoofing X-Forwarded-For must NOT bypass the 10-attempt login rate limit
+    resetLoginRateLimit();
+    const now = 1_760_000_000_000;
+    for (let i = 0; i < 10; i += 1) {
+      const res = checkLoginRateLimit(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: { "x-forwarded-for": `203.0.113.${i + 1}` },
+        }),
+        now + i,
+      );
+      expect(res.allowed).toBe(true);
+    }
+    const blocked = checkLoginRateLimit(
+      new Request("http://127.0.0.1:3847/api/auth/login", {
+        headers: { "x-forwarded-for": "203.0.113.99" },
+      }),
+      now + 20,
+    );
+    expect(blocked.allowed).toBe(false);
   });
 });

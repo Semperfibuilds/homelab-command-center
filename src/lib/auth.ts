@@ -28,24 +28,30 @@ interface StoredAuthRecord {
   passphraseHash?: string;
   sessionSecret: string;
   ingestToken: string;
+  supersededEnvIngestHash?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 const loginAttempts = new Map<string, number[]>();
+const GLOBAL_RATE_LIMIT_KEY = "__global__";
+const GLOBAL_LOGIN_MAX_ATTEMPTS = 25;
 
 export function resetLoginRateLimit(): void {
   loginAttempts.clear();
 }
 
 export function getClientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+  // Only trust proxy forwarding headers when TRUST_PROXY=true is explicitly enabled.
+  if (process.env.TRUST_PROXY === "true") {
+    const forwarded = request.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const first = forwarded.split(",")[0]?.trim();
+      if (first) return first;
+    }
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
   }
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
   return "127.0.0.1";
 }
 
@@ -56,6 +62,9 @@ export function checkLoginRateLimit(
   const ip = getClientIp(request);
   const cutoff = now - LOGIN_WINDOW_MS;
   const recent = (loginAttempts.get(ip) ?? []).filter((ts) => ts > cutoff);
+  const globalRecent = (loginAttempts.get(GLOBAL_RATE_LIMIT_KEY) ?? []).filter(
+    (ts) => ts > cutoff,
+  );
 
   if (recent.length >= LOGIN_MAX_ATTEMPTS) {
     const oldest = recent[0] ?? now;
@@ -67,14 +76,26 @@ export function checkLoginRateLimit(
     return { allowed: false, retryAfterSeconds };
   }
 
+  if (globalRecent.length >= GLOBAL_LOGIN_MAX_ATTEMPTS) {
+    const oldest = globalRecent[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + LOGIN_WINDOW_MS - now) / 1000),
+    );
+    loginAttempts.set(GLOBAL_RATE_LIMIT_KEY, globalRecent);
+    return { allowed: false, retryAfterSeconds };
+  }
+
   recent.push(now);
+  globalRecent.push(now);
   if (loginAttempts.size >= MAX_RATE_LIMIT_KEYS && !loginAttempts.has(ip)) {
     const firstKey = loginAttempts.keys().next().value;
-    if (firstKey !== undefined) {
+    if (firstKey !== undefined && firstKey !== GLOBAL_RATE_LIMIT_KEY) {
       loginAttempts.delete(firstKey);
     }
   }
   loginAttempts.set(ip, recent);
+  loginAttempts.set(GLOBAL_RATE_LIMIT_KEY, globalRecent);
   return { allowed: true };
 }
 
@@ -154,6 +175,7 @@ function ensureStoredAuth(): StoredAuthRecord {
     passphraseHash: existing?.passphraseHash,
     sessionSecret,
     ingestToken,
+    supersededEnvIngestHash: existing?.supersededEnvIngestHash,
     createdAt: existing?.createdAt || now,
     updatedAt: existing?.updatedAt || now,
   };
@@ -168,6 +190,34 @@ function ensureStoredAuth(): StoredAuthRecord {
   return record;
 }
 
+function hashTokenFingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function readEnvPassphrase(): string {
+  return (
+    process.env.COMMAND_CENTER_PASSPHRASE?.trim() ||
+    process.env.DASHBOARD_PASSPHRASE?.trim() ||
+    ""
+  );
+}
+
+function readEnvSessionSecret(): string {
+  return (
+    process.env.COMMAND_CENTER_SESSION_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    ""
+  );
+}
+
+function readEnvIngestToken(): string {
+  return (
+    process.env.COMMAND_CENTER_INGEST_TOKEN?.trim() ||
+    process.env.BOT_INGEST_TOKEN?.trim() ||
+    ""
+  );
+}
+
 export interface ResolvedAuthState {
   configured: boolean;
   needsBootstrap: boolean;
@@ -179,19 +229,21 @@ export interface ResolvedAuthState {
 
 export function getAuthState(): ResolvedAuthState {
   const stored = ensureStoredAuth();
-  const envPassphrase = process.env.COMMAND_CENTER_PASSPHRASE?.trim() || "";
-  const envSessionSecret = process.env.COMMAND_CENTER_SESSION_SECRET?.trim() || "";
-  const envIngestToken = process.env.COMMAND_CENTER_INGEST_TOKEN?.trim() || "";
+  const envPassphrase = readEnvPassphrase();
+  const envSessionSecret = readEnvSessionSecret();
+  const envIngestToken = readEnvIngestToken();
 
   const sessionSecret =
     envSessionSecret.length >= MIN_SESSION_SECRET_LENGTH
       ? envSessionSecret
       : stored.sessionSecret;
 
-  const ingestToken =
-    envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH
-      ? envIngestToken
-      : stored.ingestToken;
+  const envIngestActive =
+    envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH &&
+    stored.supersededEnvIngestHash !== hashTokenFingerprint(envIngestToken);
+
+  const ingestToken = envIngestActive ? envIngestToken : stored.ingestToken;
+  const ingestTokenSource: "env" | "file" = envIngestActive ? "env" : "file";
 
   if (envPassphrase.length >= MIN_PASSPHRASE_LENGTH) {
     return {
@@ -200,7 +252,7 @@ export function getAuthState(): ResolvedAuthState {
       passphraseSource: "env",
       sessionSecret,
       ingestToken,
-      ingestTokenSource: envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH ? "env" : "file",
+      ingestTokenSource,
     };
   }
 
@@ -211,7 +263,7 @@ export function getAuthState(): ResolvedAuthState {
       passphraseSource: "file",
       sessionSecret,
       ingestToken,
-      ingestTokenSource: envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH ? "env" : "file",
+      ingestTokenSource,
     };
   }
 
@@ -221,7 +273,7 @@ export function getAuthState(): ResolvedAuthState {
     passphraseSource: "none",
     sessionSecret,
     ingestToken,
-    ingestTokenSource: envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH ? "env" : "file",
+    ingestTokenSource,
   };
 }
 
@@ -250,20 +302,29 @@ export function bootstrapPassphrase(passphrase: string): {
 }
 
 export function verifyPassphrase(candidate: string): boolean {
-  const envPassphrase = process.env.COMMAND_CENTER_PASSPHRASE?.trim() || "";
+  const clean = String(candidate ?? "").trim();
+  if (!clean) return false;
+  const envPassphrase = readEnvPassphrase();
   if (envPassphrase.length >= MIN_PASSPHRASE_LENGTH) {
-    return timingSafeEqualString(candidate, envPassphrase);
+    return timingSafeEqualString(clean, envPassphrase);
   }
   const stored = ensureStoredAuth();
   if (!stored.passphraseSalt || !stored.passphraseHash) {
     return false;
   }
-  return verifyPassphraseHash(candidate, stored.passphraseSalt, stored.passphraseHash);
+  return verifyPassphraseHash(clean, stored.passphraseSalt, stored.passphraseHash);
 }
 
 export function rotateIngestToken(): string {
   const stored = ensureStoredAuth();
+  const envIngestToken = readEnvIngestToken();
   stored.ingestToken = randomBytes(24).toString("base64url");
+  if (envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH) {
+    // Supersede the current env token so rotation takes effect immediately without restart.
+    stored.supersededEnvIngestHash = hashTokenFingerprint(envIngestToken);
+  } else {
+    delete stored.supersededEnvIngestHash;
+  }
   stored.updatedAt = new Date().toISOString();
   atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
   return stored.ingestToken;

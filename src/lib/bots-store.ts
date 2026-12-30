@@ -42,10 +42,19 @@ export function getBotsStateResponse(): BotsStateResponse {
   const config = getRuntimeConfig();
   const stored = readStoredLiveBotsState();
 
-  // If live bot ingest data has been received and user is not explicitly forcing demo mode,
-  // serve live data automatically. When demoMode is off and no bots have connected yet,
-  // serve a clean empty state so the app works gracefully with 0 bots connected.
-  if (stored && !config.forceDemoBots) {
+  // When Demo Mode (or forceDemoBots) is active, always serve the demo fleet so
+  // switching back to Demo Mode restores demo bots even after live data was ingested.
+  if (config.demoMode || config.forceDemoBots) {
+    const demo = buildDemoCommandCenterState();
+    return {
+      source: "demo",
+      syncedAt: demo.generatedAt,
+      hasLiveIngest: Boolean(stored),
+      state: demo,
+    };
+  }
+
+  if (stored) {
     return {
       source: "live",
       syncedAt: stored.syncedAt,
@@ -54,21 +63,11 @@ export function getBotsStateResponse(): BotsStateResponse {
     };
   }
 
-  if (!config.demoMode) {
-    const empty = createEmptyCommandCenterState();
-    return {
-      source: "live",
-      syncedAt: empty.generatedAt,
-      hasLiveIngest: false,
-      state: empty,
-    };
-  }
-
-  const demo = buildDemoCommandCenterState();
+  const empty = createEmptyCommandCenterState();
   return {
-    source: "demo",
-    syncedAt: demo.generatedAt,
-    hasLiveIngest: Boolean(stored),
-    state: demo,
+    source: "live",
+    syncedAt: empty.generatedAt,
+    hasLiveIngest: false,
+    state: empty,
   };
 }

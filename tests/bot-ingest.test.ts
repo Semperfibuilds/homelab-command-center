@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { POST as ingestPost } from "@/app/api/bots/ingest/route";
 import { getAuthState } from "@/lib/auth";
 import { assertBotIngestPayload } from "@/lib/bot-schema";
+import { getBotsStateResponse, saveLiveBotsState } from "@/lib/bots-store";
+import { updateRuntimeConfig } from "@/lib/config-store";
 
 let tmpDir = "";
 
@@ -54,14 +56,26 @@ describe("Bot ingest v1.0 schema and POST /api/bots/ingest", () => {
     expect(state.fleetSummary.waitingOnHumanBots).toBe(1);
   });
 
-  it("supports an empty 0-bot fleet cleanly", () => {
-    const state = assertBotIngestPayload({
-      schemaVersion: "1.0",
-      generatedAt: "2026-12-30T00:00:00Z",
-      bots: [],
+  it("supports an empty 0-bot fleet and schema-minimal payloads omitting optional fields", () => {
+    const empty = assertBotIngestPayload({ bots: [] });
+    expect(empty.schemaVersion).toBe("1.0");
+    expect(empty.bots).toHaveLength(0);
+    expect(empty.fleetSummary.totalBots).toBe(0);
+
+    const minimal = assertBotIngestPayload({
+      bots: [{ name: "Starling Ops" }],
     });
-    expect(state.bots).toHaveLength(0);
-    expect(state.fleetSummary.totalBots).toBe(0);
+    expect(minimal.bots).toHaveLength(1);
+    expect(minimal.bots[0]!.id).toBe("starling-ops");
+    expect(minimal.bots[0]!.name).toBe("Starling Ops");
+
+    // Demo Mode restores the demo fleet even after live data was ingested
+    saveLiveBotsState(minimal);
+    updateRuntimeConfig({ demoMode: true });
+    expect(getBotsStateResponse().source).toBe("demo");
+    updateRuntimeConfig({ demoMode: false });
+    expect(getBotsStateResponse().source).toBe("live");
+    expect(getBotsStateResponse().state.bots).toHaveLength(1);
   });
 
   it("rejects malformed payloads and enforces Bearer auth on /api/bots/ingest", async () => {
