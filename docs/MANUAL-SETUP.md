@@ -55,7 +55,7 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:3847` and create your first-run operator passphrase (minimum 10 characters). No default password is ever created.
+Open `http://127.0.0.1:3847` and create your first-run operator passphrase (minimum 12 characters). No default password is ever created.
 
 ---
 
