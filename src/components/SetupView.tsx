@@ -57,6 +57,7 @@ export function SetupView({
   const [webhookDraft, setWebhookDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusIsError, setStatusIsError] = useState(false);
 
   const assistantTemplate = assistantDraft ?? data?.config.assistantLaunchUrl ?? "";
   const ollamaUrl = ollamaDraft ?? data?.config.ollamaUrl ?? "http://127.0.0.1:11434";
@@ -84,30 +85,61 @@ export function SetupView({
   }
 
   async function rotateToken() {
-    const res = await fetch("/api/setup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "rotateIngestToken" }),
-    });
-    const payload = (await res.json()) as { ok?: boolean; ingestToken?: string };
-    if (payload.ingestToken) {
-      setRevealedToken(payload.ingestToken);
-      setStatusMsg("Bot ingest token rotated. Update your scheduled assistant routines.");
-      onReload();
+    setStatusMsg(null);
+    setStatusIsError(false);
+    try {
+      const res = await fetch("/api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "rotateIngestToken" }),
+      });
+      if (!res.ok) {
+        setStatusIsError(true);
+        setStatusMsg(`Failed to rotate token (HTTP ${res.status}).`);
+        return;
+      }
+      const payload = (await res.json()) as { ok?: boolean; ingestToken?: string };
+      if (payload.ingestToken) {
+        setRevealedToken(payload.ingestToken);
+        setStatusMsg("Bot ingest token rotated. Update your scheduled assistant routines.");
+        onReload();
+      } else {
+        setStatusIsError(true);
+        setStatusMsg("Failed to rotate token.");
+      }
+    } catch {
+      setStatusIsError(true);
+      setStatusMsg("Could not reach server to rotate token.");
     }
   }
 
   async function toggleDemo(nextDemo: boolean) {
     setSaving(true);
     setStatusMsg(null);
+    setStatusIsError(false);
     try {
-      await fetch("/api/setup", {
+      const res = await fetch("/api/setup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ demoMode: nextDemo }),
       });
+      if (!res.ok) {
+        let errMsg = `Failed to switch mode (HTTP ${res.status}).`;
+        try {
+          const payload = (await res.json()) as { error?: string };
+          if (payload.error) errMsg = payload.error;
+        } catch {
+          // Ignore non-JSON error body
+        }
+        setStatusIsError(true);
+        setStatusMsg(errMsg);
+        return;
+      }
       setStatusMsg(nextDemo ? "Switched to Demo Mode." : "Switched to Live Mode.");
       onReload();
+    } catch {
+      setStatusIsError(true);
+      setStatusMsg("Could not reach server to update mode.");
     } finally {
       setSaving(false);
     }
@@ -116,6 +148,7 @@ export function SetupView({
   async function savePreferences() {
     setSaving(true);
     setStatusMsg(null);
+    setStatusIsError(false);
     try {
       const res = await fetch("/api/setup", {
         method: "POST",
@@ -128,11 +161,15 @@ export function SetupView({
       });
       const payload = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok) {
+        setStatusIsError(true);
         setStatusMsg(payload.error || "Failed to save preferences.");
       } else {
         setStatusMsg("Setup preferences saved.");
         onReload();
       }
+    } catch {
+      setStatusIsError(true);
+      setStatusMsg("Could not reach server to save preferences.");
     } finally {
       setSaving(false);
     }
@@ -242,7 +279,14 @@ print(urllib.request.urlopen(req).read().decode())
         </div>
 
         {statusMsg ? (
-          <p className="mt-3 rounded-xl bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200">
+          <p
+            role={statusIsError ? "alert" : "status"}
+            className={`mt-3 rounded-xl px-3 py-2 text-xs ${
+              statusIsError
+                ? "border border-rose-400/35 bg-rose-500/15 text-rose-200"
+                : "bg-emerald-500/15 text-emerald-200"
+            }`}
+          >
             {statusMsg}
           </p>
         ) : null}
@@ -278,7 +322,11 @@ print(urllib.request.urlopen(req).read().decode())
           </div>
           <div className="chip-surface rounded-2xl p-3">
             <div className="text-[10px] uppercase text-[var(--muted)]">Public Funnel Check</div>
-            <div className="mt-1 font-medium text-emerald-300">
+            <div
+              className={`mt-1 font-medium ${
+                data?.tailscale.funnelActive ? "text-rose-400" : "text-emerald-300"
+              }`}
+            >
               {data?.tailscale.funnelActive
                 ? "Warning: Funnel active! Disable Funnel."
                 : "Private only (Funnel off)"}

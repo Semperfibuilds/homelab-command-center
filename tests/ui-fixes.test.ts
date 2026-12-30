@@ -76,3 +76,134 @@ describe("Regression tests for fixed source bugs (Palette, Themes, Speedtest, 2D
     }
   });
 });
+
+function readSrc(relPath: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+}
+
+describe("Regression tests for UI findings M-09, M-10, and L-04", () => {
+  it("M-09: initializes NeuralCoreCanvas WebGL renderer once and disposes GPU resources cleanly", () => {
+    const src = readSrc("src/components/network/NeuralCoreCanvas.tsx");
+
+    const rendererIdx = src.indexOf("new THREE.WebGLRenderer");
+    expect(rendererIdx).toBeGreaterThan(-1);
+    const effectStart = src.lastIndexOf("useEffect(", rendererIdx);
+    expect(effectStart).toBeGreaterThan(-1);
+    const nextEffectIdx = src.indexOf("useEffect(", rendererIdx);
+    expect(nextEffectIdx).toBeGreaterThan(rendererIdx);
+
+    const mountEffect = src.slice(effectStart, nextEffectIdx);
+    const depMatch = mountEffect.match(/\}\s*,\s*\[([^\]]*)\]\s*\);/);
+    expect(depMatch).not.toBeNull();
+    const deps = (depMatch?.[1] ?? "").trim();
+    expect(deps).toBe("");
+    expect(deps).not.toContain("devices");
+    expect(deps).not.toContain("selectedDeviceId");
+    expect(deps).not.toContain("onSelectDevice");
+    expect(deps).not.toContain("palette");
+    expect(deps).not.toContain("resetTick");
+
+    // Mount cleanup disposes scene geometries, materials, textures, controls, and renderer
+    expect(mountEffect).toContain("disposeObject3D(scene)");
+    expect(mountEffect).toContain("controls.dispose()");
+    expect(mountEffect).toContain("renderer.dispose()");
+
+    // Callbacks and selection live in refs; device meshes and selection update incrementally
+    expect(src).toContain("onSelectDeviceRef");
+    expect(src).toContain("selectedDeviceIdRef");
+    expect(src).toContain("disposeObject3D(ctx.devicesGroup)");
+    expect(src).toContain("handleResetCamera");
+    expect(src).toContain("textures.add(");
+    expect(src).toContain("geometries.add(");
+    expect(src).toContain("materials.add(");
+  });
+
+  it("M-10: handles fetch errors, HTTP statuses, terminal loading, and mobile roster in CommandCenter", () => {
+    const src = readSrc("src/components/CommandCenter.tsx");
+
+    expect(src).toContain("Promise.allSettled(");
+    expect(src).toContain("setNetworkError(");
+    expect(src).toContain("setBotsError(");
+    expect(src).toContain("} finally {");
+    expect(src).toContain("setNetworkLoading(false)");
+    expect(src).toContain("setBotsLoading(false)");
+    expect(src).toContain("!netRes.ok");
+    expect(src).toContain("!botRes.ok");
+    expect(src).toContain("!setupRes.ok");
+
+    // Dismissible error banner with Retry control
+    expect(src).toContain('role="alert"');
+    expect(src).toContain("Retry");
+    expect(src).toContain('aria-label="Dismiss error"');
+
+    // TerminalView renders without being blocked by !networkState
+    const networkBranchIdx = src.indexOf('domain === "network"');
+    const terminalIdx = src.indexOf("<TerminalView />", networkBranchIdx);
+    const blockedIdx = src.indexOf("!networkState", networkBranchIdx);
+    expect(networkBranchIdx).toBeGreaterThan(-1);
+    expect(terminalIdx).toBeGreaterThan(networkBranchIdx);
+    expect(terminalIdx).toBeLessThan(blockedIdx);
+
+    // Bots roster view branch exists
+    expect(src).toMatch(/botsView === "roster"\s*\?\s*\(\s*<RosterPanel \/>/);
+
+    // Logout and demo-mode mutations check response status and handle network failures
+    const logoutStart = src.indexOf("async function handleLogout()");
+    const demoStart = src.indexOf("async function switchDemoMode()");
+    const logoutBody = src.slice(logoutStart, demoStart);
+    const demoBody = src.slice(demoStart, src.indexOf("const showBanner"));
+    expect(logoutBody).toContain("try {");
+    expect(logoutBody).toContain("if (!res.ok)");
+    expect(logoutBody).toContain("} catch {");
+    expect(demoBody).toContain("try {");
+    expect(demoBody).toContain("if (!res.ok)");
+    expect(demoBody).toContain("} catch {");
+  });
+
+  it("L-04: resets DeviceDrawer state per device id and reports mute failures", () => {
+    const src = readSrc("src/components/network/DeviceDrawer.tsx");
+    expect(src).toContain("<DeviceDrawerContent key={device.id}");
+    expect(src).toContain("if (res.ok)");
+    expect(src).toContain("Failed to mute alerts");
+  });
+
+  it("L-04: checks res.ok in SetupView toggleDemo and highlights Funnel warning in red", () => {
+    const src = readSrc("src/components/SetupView.tsx");
+    const toggleStart = src.indexOf("async function toggleDemo(");
+    const saveStart = src.indexOf("async function savePreferences(");
+    const toggleBody = src.slice(toggleStart, saveStart);
+
+    expect(toggleBody).toContain("const res = await fetch(");
+    expect(toggleBody).toContain("if (!res.ok)");
+    expect(toggleBody).toContain("setStatusIsError(true)");
+    expect(toggleBody).toContain("} catch {");
+    expect(toggleBody).toContain("} finally {");
+
+    expect(src).toContain('data?.tailscale.funnelActive ? "text-rose-400" : "text-emerald-300"');
+    expect(src).not.toContain('font-medium text-emerald-300">\r\n              {data?.tailscale.funnelActive');
+    expect(src).not.toContain('font-medium text-emerald-300">\n              {data?.tailscale.funnelActive');
+  });
+
+  it("L-04: checks res.ok and surfaces errors in AlertsView ackNetworkAlert", () => {
+    const src = readSrc("src/components/bots/AlertsView.tsx");
+    const ackStart = src.indexOf("async function ackNetworkAlert(");
+    const ackBody = src.slice(ackStart, src.indexOf("return (", ackStart));
+
+    expect(ackBody).toContain("try {");
+    expect(ackBody).toContain("if (!res.ok)");
+    expect(ackBody).toContain("setAckError(");
+    expect(ackBody).toContain("} catch {");
+    expect(src).toContain('role="alert"');
+  });
+
+  it("L-04: aligns LoginWall HTML passphrase minLength and placeholder with 12-char requirement", () => {
+    const src = readSrc("src/components/LoginWall.tsx");
+
+    expect(src).toContain("minLength={needsBootstrap ? 12 : 1}");
+    expect(src).toContain("At least 12 characters");
+    expect(src).toContain("minLength={12}");
+    expect(src).not.toContain("minLength={needsBootstrap ? 10 : 1}");
+    expect(src).not.toContain("minLength={10}");
+    expect(src).not.toContain("At least 10 characters");
+  });
+});

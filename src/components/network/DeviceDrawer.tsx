@@ -2,7 +2,7 @@
 "use client";
 
 import { Activity, BellOff, Radio, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatBytes, formatUptime } from "@/lib/time";
 import type { HomelabDevice } from "@/lib/types";
 
@@ -13,14 +13,30 @@ export function DeviceDrawer({
   device: HomelabDevice | null;
   onClose: () => void;
 }) {
+  if (!device) return null;
+  return <DeviceDrawerContent key={device.id} device={device} onClose={onClose} />;
+}
+
+function DeviceDrawerContent({
+  device,
+  onClose,
+}: {
+  device: HomelabDevice;
+  onClose: () => void;
+}) {
   const [pinging, setPinging] = useState(false);
   const [pingResult, setPingResult] = useState<string | null>(null);
   const [muteMsg, setMuteMsg] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
-  if (!device) return null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function handlePing() {
-    if (!device) return;
     setPinging(true);
     setPingResult(null);
     try {
@@ -35,6 +51,7 @@ export function DeviceDrawer({
         simulated?: boolean;
         error?: string;
       };
+      if (!mountedRef.current) return;
       if (!res.ok) {
         setPingResult(data.error || "Ping failed");
       } else if (data.reachable) {
@@ -45,24 +62,31 @@ export function DeviceDrawer({
         setPingResult("No ICMP reply");
       }
     } catch {
+      if (!mountedRef.current) return;
       setPingResult("Ping request failed");
     } finally {
-      setPinging(false);
+      if (mountedRef.current) {
+        setPinging(false);
+      }
     }
   }
 
   async function handleMute() {
-    if (!device) return;
+    setMuteMsg(null);
     try {
       const res = await fetch("/api/network/alerts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "mute", deviceId: device.id, minutes: 60 }),
       });
+      if (!mountedRef.current) return;
       if (res.ok) {
         setMuteMsg("Alerts muted for 60 minutes");
+      } else {
+        setMuteMsg(`Failed to mute alerts (HTTP ${res.status})`);
       }
     } catch {
+      if (!mountedRef.current) return;
       setMuteMsg("Could not mute device");
     }
   }

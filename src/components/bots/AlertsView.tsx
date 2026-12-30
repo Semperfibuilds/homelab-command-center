@@ -2,11 +2,13 @@
 "use client";
 
 import { BellRing, Bot as BotIcon, Check, Server } from "lucide-react";
+import { useState } from "react";
 import { buildUnifiedAlerts } from "@/lib/alerts";
 import { formatRelativeTime } from "@/lib/time";
 import { useCommandCenter } from "@/store/command-center";
 
 export function AlertsView({ onRefreshNetwork }: { onRefreshNetwork: () => void }) {
+  const [ackError, setAckError] = useState<string | null>(null);
   const networkState = useCommandCenter((s) => s.networkState);
   const botsState = useCommandCenter((s) => s.botsState);
   const selectBot = useCommandCenter((s) => s.selectBot);
@@ -18,12 +20,21 @@ export function AlertsView({ onRefreshNetwork }: { onRefreshNetwork: () => void 
   const unifiedBotAlerts = buildUnifiedAlerts({ networkState: null, botsState });
 
   async function ackNetworkAlert(alertId: string) {
-    await fetch("/api/network/alerts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "ack", alertId }),
-    });
-    onRefreshNetwork();
+    setAckError(null);
+    try {
+      const res = await fetch("/api/network/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ack", alertId }),
+      });
+      if (!res.ok) {
+        setAckError(`Failed to acknowledge alert (HTTP ${res.status}).`);
+        return;
+      }
+      onRefreshNetwork();
+    } catch {
+      setAckError("Could not reach server to acknowledge alert.");
+    }
   }
 
   return (
@@ -47,6 +58,14 @@ export function AlertsView({ onRefreshNetwork }: { onRefreshNetwork: () => void 
           <Server className="h-4 w-4 text-[var(--accent)]" />
           Network Alerts ({netAlerts.length})
         </h3>
+        {ackError ? (
+          <p
+            role="alert"
+            className="mt-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200"
+          >
+            {ackError}
+          </p>
+        ) : null}
         {netAlerts.length === 0 ? (
           <p className="mt-2 text-xs text-[var(--muted)]">No network alerts.</p>
         ) : (
