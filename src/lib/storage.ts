@@ -6,9 +6,9 @@ import path from "node:path";
 export function getDataDir(): string {
   const configured = process.env.DATA_DIR?.trim();
   if (configured) {
-    return path.resolve(configured);
+    return path.resolve(/* turbopackIgnore: true */ configured);
   }
-  return path.resolve(process.cwd(), "data");
+  return path.resolve(/* turbopackIgnore: true */ process.cwd(), "data");
 }
 
 const LOCK_STALE_MS = 10_000;
@@ -24,7 +24,7 @@ function sleepSync(ms: number): void {
 
 function tryRecoverStaleLock(lockPath: string): boolean {
   try {
-    const stat = fs.statSync(lockPath);
+    const stat = fs.statSync(/* turbopackIgnore: true */ lockPath);
     if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
       fs.unlinkSync(lockPath);
       return true;
@@ -37,7 +37,7 @@ function tryRecoverStaleLock(lockPath: string): boolean {
 
 function tryAcquireLockFile(lockPath: string): number | null {
   try {
-    const fd = fs.openSync(lockPath, "wx", 0o600);
+    const fd = fs.openSync(/* turbopackIgnore: true */ lockPath, "wx", 0o600);
     try {
       fs.writeFileSync(fd, `${process.pid}:${Date.now()}\n`, "utf8");
     } catch {
@@ -70,7 +70,7 @@ export async function withFileLock<T>(
   filePath: string,
   fn: () => Promise<T> | T,
 ): Promise<T> {
-  const resolved = path.resolve(filePath);
+  const resolved = path.resolve(/* turbopackIgnore: true */ filePath);
   const previous = asyncLockQueues.get(resolved) ?? Promise.resolve();
 
   let releaseQueue!: () => void;
@@ -83,7 +83,7 @@ export async function withFileLock<T>(
   await previous;
 
   try {
-    fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(resolved), { recursive: true, mode: 0o700 });
     const lockPath = `${resolved}.lock`;
     const deadline = Date.now() + ASYNC_LOCK_TIMEOUT_MS;
     let fd: number | null = null;
@@ -114,8 +114,8 @@ export async function withFileLock<T>(
 }
 
 export function withFileLockSync<T>(filePath: string, fn: () => T): T {
-  const resolved = path.resolve(filePath);
-  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  const resolved = path.resolve(/* turbopackIgnore: true */ filePath);
+  fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(resolved), { recursive: true, mode: 0o700 });
   const lockPath = `${resolved}.lock`;
   const deadline = Date.now() + SYNC_LOCK_TIMEOUT_MS;
   let fd: number | null = null;
@@ -140,9 +140,9 @@ export function withFileLockSync<T>(filePath: string, fn: () => T): T {
 }
 
 function resolveComparablePath(target: string): string {
-  const resolved = path.resolve(target);
+  const resolved = path.resolve(/* turbopackIgnore: true */ target);
   try {
-    return fs.realpathSync(resolved);
+    return fs.realpathSync(/* turbopackIgnore: true */ resolved);
   } catch {
     return resolved;
   }
@@ -150,14 +150,14 @@ function resolveComparablePath(target: string): string {
 
 function isSharedOrSystemDir(dir: string): boolean {
   const candidates = [
-    path.parse(path.resolve(dir)).root,
+    path.parse(path.resolve(/* turbopackIgnore: true */ dir)).root,
     "/",
     "/tmp",
     "/var/tmp",
     os.tmpdir(),
     os.homedir(),
   ];
-  const resolved = path.resolve(dir);
+  const resolved = path.resolve(/* turbopackIgnore: true */ dir);
   const real = resolveComparablePath(dir);
   const normalizeCase = (value: string) =>
     process.platform === "win32" ? value.toLowerCase() : value;
@@ -166,7 +166,7 @@ function isSharedOrSystemDir(dir: string): boolean {
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (
-      targetSet.has(normalizeCase(path.resolve(candidate))) ||
+      targetSet.has(normalizeCase(path.resolve(/* turbopackIgnore: true */ candidate))) ||
       targetSet.has(normalizeCase(resolveComparablePath(candidate)))
     ) {
       return true;
@@ -176,8 +176,8 @@ function isSharedOrSystemDir(dir: string): boolean {
 }
 
 export function ensureDataDir(dir = getDataDir()): string {
-  const existed = fs.existsSync(dir);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const existed = fs.existsSync(/* turbopackIgnore: true */ dir);
+  fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true, mode: 0o700 });
   if (!existed && process.platform !== "win32" && !isSharedOrSystemDir(dir)) {
     try {
       fs.chmodSync(dir, 0o700);
@@ -194,10 +194,10 @@ export function atomicWriteJson(
   options: { privateFile?: boolean; backup?: boolean } = {},
 ): void {
   const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true });
 
   const serialized = JSON.stringify(data, null, 2);
-  if (options.backup && fs.existsSync(filePath)) {
+  if (options.backup && fs.existsSync(/* turbopackIgnore: true */ filePath)) {
     const bakPath = `${filePath}.bak`;
     try {
       fs.copyFileSync(filePath, bakPath);
@@ -229,11 +229,11 @@ export function atomicWriteJson(
 }
 
 export function readJsonWithRecovery<T>(filePath: string, fallback: T): T {
-  if (!fs.existsSync(filePath)) {
+  if (!fs.existsSync(/* turbopackIgnore: true */ filePath)) {
     return structuredClone(fallback);
   }
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8");
     return JSON.parse(raw) as T;
   } catch {
     // Quarantine corrupt file so history is never silently wiped
@@ -244,9 +244,9 @@ export function readJsonWithRecovery<T>(filePath: string, fallback: T): T {
       // Ignore rename error
     }
     const bakPath = `${filePath}.bak`;
-    if (fs.existsSync(bakPath)) {
+    if (fs.existsSync(/* turbopackIgnore: true */ bakPath)) {
       try {
-        const bakRaw = fs.readFileSync(bakPath, "utf8");
+        const bakRaw = fs.readFileSync(/* turbopackIgnore: true */ bakPath, "utf8");
         return JSON.parse(bakRaw) as T;
       } catch {
         // Fall through to default

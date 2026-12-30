@@ -24,6 +24,7 @@ import {
   revokeAllDashboardSessions,
   rotateIngestToken,
   SESSION_COOKIE,
+  sessionCookieOptions,
   verifyIngestRequest,
   verifyPassphrase,
   verifySessionToken,
@@ -531,51 +532,232 @@ describe("Auth & unauthenticated endpoint protection", () => {
   });
 
   it("gates X-Forwarded-Proto trust on TRUST_PROXY=true (M-01)", () => {
-    // Unset and false must ignore X-Forwarded-Proto
-    delete process.env.TRUST_PROXY;
-    expect(
-      requestIsHttps(
-        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
-          headers: { "x-forwarded-proto": "https" },
-        }),
-      ),
-    ).toBe(false);
-    expect(requestIsHttps(new Request("https://127.0.0.1:3847/api/auth/bootstrap"))).toBe(
-      true,
-    );
+    const env = process.env as Record<string, string | undefined>;
+    const originalNodeEnv = env.NODE_ENV;
+    const originalTrustProxy = env.TRUST_PROXY;
 
-    process.env.TRUST_PROXY = "false";
-    expect(
-      requestIsHttps(
-        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
-          headers: { "x-forwarded-proto": "https" },
-        }),
-      ),
-    ).toBe(false);
+    try {
+      // Unset and false must ignore X-Forwarded-Proto
+      delete env.TRUST_PROXY;
+      expect(
+        requestIsHttps(
+          new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+            headers: { "x-forwarded-proto": "https" },
+          }),
+        ),
+      ).toBe(false);
+      // Genuine https request.url without X-Forwarded-Proto still counts as HTTPS
+      expect(requestIsHttps(new Request("https://127.0.0.1:3847/api/auth/bootstrap"))).toBe(
+        true,
+      );
 
-    // TRUST_PROXY=true honors rightmost X-Forwarded-Proto
-    process.env.TRUST_PROXY = "true";
-    expect(
-      requestIsHttps(
-        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
-          headers: { "x-forwarded-proto": "https" },
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      requestIsHttps(
-        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
-          headers: { "x-forwarded-proto": "http, https" },
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      requestIsHttps(
-        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
-          headers: { "x-forwarded-proto": "https, http" },
-        }),
-      ),
-    ).toBe(false);
+      // Simulate Next.js standalone rewriting request.url to https:// from untrusted X-Forwarded-Proto
+      const spoofedStandaloneNoOrigin = new Request("https://127.0.0.1:3847/api/auth/login", {
+        method: "POST",
+        headers: {
+          Host: "127.0.0.1:3847",
+          "X-Forwarded-Proto": "https",
+        },
+      });
+      expect(requestIsHttps(spoofedStandaloneNoOrigin)).toBe(false);
+
+      env.TRUST_PROXY = "false";
+      expect(
+        requestIsHttps(
+          new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+            headers: { "x-forwarded-proto": "https" },
+          }),
+        ),
+      ).toBe(false);
+      expect(requestIsHttps(spoofedStandaloneNoOrigin)).toBe(false);
+
+      // In production with TRUST_PROXY=false, Secure cookie flag must stay false for spoofed HTTP
+      env.NODE_ENV = "production";
+      expect(sessionCookieOptions(spoofedStandaloneNoOrigin).secure).toBe(false);
+      expect(
+        sessionCookieOptions(
+          new Request("https://127.0.0.1:3847/api/auth/login", {
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:3847",
+              "X-Forwarded-Proto": "https",
+              Origin: "http://127.0.0.1:3847",
+            },
+          }),
+        ).secure,
+      ).toBe(false);
+
+      // Tailscale Serve with TRUST_PROXY=false: https Origin/Referer on same Host keeps cookie Secure
+      expect(
+        sessionCookieOptions(
+          new Request("https://node.example.ts.net/api/auth/login", {
+            method: "POST",
+            headers: {
+              Host: "NODE.example.ts.net",
+              "X-Forwarded-Proto": "https",
+              Origin: "https://node.example.ts.net",
+            },
+          }),
+        ).secure,
+      ).toBe(true);
+      expect(
+        sessionCookieOptions(
+          new Request("https://node.example.ts.net/api/auth/login", {
+            method: "POST",
+            headers: {
+              Host: "node.example.ts.net",
+              "X-Forwarded-Proto": "https",
+              Referer: "https://node.example.ts.net/login",
+            },
+          }),
+        ).secure,
+      ).toBe(true);
+      // Absent Host falls back to request.url host comparison
+      expect(
+        sessionCookieOptions(
+          new Request("https://127.0.0.1:3847/api/auth/login", {
+            method: "POST",
+            headers: {
+              "X-Forwarded-Proto": "https",
+              Origin: "https://127.0.0.1:3847",
+            },
+          }),
+        ).secure,
+      ).toBe(true);
+
+      // https Origin on a different host (even with spoofed X-Forwarded-Host) must NOT set Secure
+      expect(
+        sessionCookieOptions(
+          new Request("https://127.0.0.1:3847/api/auth/login", {
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:3847",
+              "X-Forwarded-Proto": "https",
+              "X-Forwarded-Host": "evil.example",
+              Origin: "https://evil.example",
+            },
+          }),
+        ).secure,
+      ).toBe(false);
+
+      // CSRF combinations for standalone URL rewrite (TRUST_PROXY=false)
+      expect(
+        isSameOriginRequest(
+          new Request("https://127.0.0.1:3847/api/setup", {
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:3847",
+              "X-Forwarded-Proto": "https",
+              Origin: "http://127.0.0.1:3847",
+            },
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        isSameOriginRequest(
+          new Request("https://node.example.ts.net/api/setup", {
+            method: "POST",
+            headers: {
+              Host: "node.example.ts.net",
+              "X-Forwarded-Proto": "https",
+              Origin: "https://node.example.ts.net",
+            },
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        isSameOriginRequest(
+          new Request("https://127.0.0.1:3847/api/setup", {
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:3847",
+              "X-Forwarded-Proto": "https",
+              Origin: "https://evil.example",
+            },
+          }),
+        ),
+      ).toBe(false);
+
+      // TRUST_PROXY=true honors rightmost X-Forwarded-Proto and preserves CSRF/cookie behavior
+      env.TRUST_PROXY = "true";
+      expect(
+        requestIsHttps(
+          new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+            headers: { "x-forwarded-proto": "https" },
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        requestIsHttps(
+          new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+            headers: { "x-forwarded-proto": "http, https" },
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        requestIsHttps(
+          new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+            headers: { "x-forwarded-proto": "https, http" },
+          }),
+        ),
+      ).toBe(false);
+      expect(
+        sessionCookieOptions(
+          new Request("http://127.0.0.1:3847/api/auth/login", {
+            method: "POST",
+            headers: { "x-forwarded-proto": "https" },
+          }),
+        ).secure,
+      ).toBe(true);
+      expect(
+        sessionCookieOptions(
+          new Request("http://127.0.0.1:3847/api/auth/login", {
+            method: "POST",
+            headers: {
+              Host: "node.example.ts.net",
+              "x-forwarded-proto": "http",
+              Origin: "https://node.example.ts.net",
+            },
+          }),
+        ).secure,
+      ).toBe(false);
+      expect(
+        isSameOriginRequest(
+          new Request("http://127.0.0.1:3847/api/setup", {
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:3847",
+              "X-Forwarded-Proto": "https",
+              Origin: "http://127.0.0.1:3847",
+            },
+          }),
+        ),
+      ).toBe(false);
+      expect(
+        isSameOriginRequest(
+          new Request("http://127.0.0.1:3847/api/setup", {
+            method: "POST",
+            headers: {
+              Host: "127.0.0.1:3847",
+              "X-Forwarded-Host": "node.example.ts.net",
+              "X-Forwarded-Proto": "https",
+              Origin: "https://node.example.ts.net",
+            },
+          }),
+        ),
+      ).toBe(true);
+    } finally {
+      if (originalNodeEnv === undefined) {
+        delete env.NODE_ENV;
+      } else {
+        env.NODE_ENV = originalNodeEnv;
+      }
+      if (originalTrustProxy === undefined) {
+        delete env.TRUST_PROXY;
+      } else {
+        env.TRUST_PROXY = originalTrustProxy;
+      }
+    }
   });
 
   it("revokes dashboard and terminal sessions via sessionEpoch and logout (M-02)", async () => {

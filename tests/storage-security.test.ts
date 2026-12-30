@@ -175,3 +175,20 @@ describe("file locking (M-08)", () => {
     expect(fs.existsSync(`${target}.lock`)).toBe(false);
   });
 });
+
+describe("Turbopack file tracing guards", () => {
+  it("marks dynamic path and filesystem calls in storage.ts with turbopackIgnore", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "..", "src", "lib", "storage.ts"),
+      "utf8",
+    );
+    expect(source).toContain("path.resolve(/* turbopackIgnore: true */ candidate)");
+    expect(source).toContain("fs.existsSync(/* turbopackIgnore: true */ dir)");
+    expect(source).toContain("fs.realpathSync(/* turbopackIgnore: true */ resolved)");
+    expect(source).toContain("fs.mkdirSync(/* turbopackIgnore: true */ dir");
+    expect(source).toContain("fs.existsSync(/* turbopackIgnore: true */ filePath)");
+    expect(source).toContain("fs.readFileSync(/* turbopackIgnore: true */ filePath");
+    expect(source).toContain("fs.existsSync(/* turbopackIgnore: true */ bakPath)");
+    expect(source).toContain("fs.readFileSync(/* turbopackIgnore: true */ bakPath");
+  });
+});

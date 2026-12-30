@@ -21,8 +21,8 @@ Common setup, Tailscale, authentication, Bot Ingest, and rendering issues — wi
 ---
 
 ## 3. Login Cookie Does Not Stick Behind Tailscale Serve / Reverse Proxy
-- **Cause:** Next.js sets `Secure` on cookies in production only when the request is recognized as HTTPS. Behind a TLS-terminating proxy (`tailscale serve`), the local hop to `127.0.0.1:3847` is HTTP.
-- **Fix:** Set `TRUST_PROXY=true` in `.env` and restart the server (required behind Tailscale Serve / reverse proxies; `install.sh` and `install.ps1` set it automatically unless `--no-serve` / `-NoServe` is passed, while Docker users must set it manually in `.env`). With `TRUST_PROXY=true`, `src/lib/auth.ts` honors the rightmost `X-Forwarded-Proto` and `X-Forwarded-Host` values. Also confirm your browser URL matches the host served by Tailscale Serve (same-origin CSRF checks compare `Origin`, or `Referer` if `Origin` is absent, against the expected scheme and host).
+- **Cause:** Session cookies set `Secure` in production only when the request is recognized as HTTPS, or (when `TRUST_PROXY` is not `true`) when the browser `Origin` or `Referer` is `https:` on the same `Host`. Behind a TLS-terminating proxy (`tailscale serve`), the local hop to `127.0.0.1:3847` is HTTP.
+- **Fix:** Set `TRUST_PROXY=true` in `.env` and restart the server (`install.sh` and `install.ps1` set it automatically unless `--no-serve` / `-NoServe` is passed, while Docker users behind Tailscale Serve should set it in `.env`). With `TRUST_PROXY=true`, `src/lib/auth.ts` honors the rightmost `X-Forwarded-Proto` and `X-Forwarded-Host` values. When `TRUST_PROXY` is not `true`, `X-Forwarded-Proto` is ignored (including when Next.js standalone copies it into the request URL), though `Secure` is still set when `Origin` or `Referer` is `https:` on the same `Host`. Also confirm your browser URL matches the host served by Tailscale Serve (same-origin CSRF checks compare `Origin`, or `Referer` if `Origin` is absent, against the expected scheme and host).
 
 ---
 

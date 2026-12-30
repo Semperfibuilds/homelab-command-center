@@ -481,11 +481,16 @@ export function readCookie(request: Request, name: string): string | undefined {
 }
 
 export function requestIsHttps(request: Request): boolean {
+  const hasForwardedProto = request.headers.has("x-forwarded-proto");
   if (process.env.TRUST_PROXY === "true") {
     const forwarded = rightmostHeaderValue(request.headers.get("x-forwarded-proto"));
     if (forwarded) {
       return forwarded.toLowerCase() === "https";
     }
+  } else if (hasForwardedProto) {
+    // Next.js standalone folds raw X-Forwarded-Proto into request.url.
+    // Ignore request.url's scheme when the untrusted header is present.
+    return false;
   }
   try {
     return new URL(request.url).protocol === "https:";
@@ -494,8 +499,27 @@ export function requestIsHttps(request: Request): boolean {
   }
 }
 
+function cookieShouldBeSecure(request: Request): boolean {
+  if (requestIsHttps(request)) return true;
+  if (process.env.TRUST_PROXY === "true") return false;
+
+  const origin = request.headers.get("origin");
+  const source = origin !== null ? origin : request.headers.get("referer");
+  if (source === null) return false;
+
+  try {
+    const parsed = new URL(source);
+    if (parsed.protocol !== "https:") return false;
+    const hostHeader = request.headers.get("host")?.trim().toLowerCase();
+    const expectedHost = hostHeader || new URL(request.url).host.toLowerCase();
+    return parsed.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 export function sessionCookieOptions(request?: Request) {
-  const https = request ? requestIsHttps(request) : false;
+  const https = request ? cookieShouldBeSecure(request) : false;
   return {
     httpOnly: true,
     sameSite: "lax" as const,
