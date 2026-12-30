@@ -1,25 +1,41 @@
+import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GET as botsStateGet } from "@/app/api/bots/state/route";
 import { GET as networkStateGet } from "@/app/api/network/state/route";
 import { POST as networkPingPost } from "@/app/api/network/ping/route";
-import { GET as setupGet } from "@/app/api/setup/route";
+import { GET as setupGet, POST as setupPost } from "@/app/api/setup/route";
 import { POST as bootstrapPost } from "@/app/api/auth/bootstrap/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
+import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import {
   checkLoginRateLimit,
+  createSessionToken,
   getAuthState,
   getClientIp,
+  isAuthenticatedRequest,
+  isFunnelRequest,
   isSameOriginRequest,
   requestIsHttps,
   resetLoginRateLimit,
+  revokeAllDashboardSessions,
   rotateIngestToken,
   SESSION_COOKIE,
   verifyIngestRequest,
   verifyPassphrase,
+  verifySessionToken,
 } from "@/lib/auth";
+import {
+  enrollTotp,
+  computeTotpCode,
+  TERMINAL_COOKIE,
+  validateTerminalSession,
+  verifyTerminalTotp,
+} from "@/lib/terminal-auth";
+import { proxy } from "@/proxy";
 
 let tmpDir = "";
 
@@ -483,5 +499,192 @@ describe("Auth & unauthenticated endpoint protection", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it("revokes dashboard and terminal sessions via sessionEpoch and logout (M-02)", async () => {
+    const boot = await bootstrapPost(
+      new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ passphrase: "aurora-secure-passphrase-2026" }),
+      }),
+    );
+    expect(boot.status).toBe(200);
+    const cookiePair = (boot.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const authBefore = getAuthState();
+    const token = createSessionToken(authBefore.sessionSecret);
+
+    expect(verifySessionToken(token, authBefore.sessionSecret)).toBe(true);
+
+    // Direct revocation invalidates prior tokens immediately
+    revokeAllDashboardSessions();
+    const authAfter = getAuthState();
+    expect(authAfter.sessionEpoch).toBeGreaterThan(authBefore.sessionEpoch);
+    expect(verifySessionToken(token, authAfter.sessionSecret)).toBe(false);
+    const replayed = await setupGet(
+      new Request("http://127.0.0.1:3847/api/setup", {
+        headers: { Cookie: cookiePair },
+      }),
+    );
+    expect(replayed.status).toBe(401);
+
+    // Missing epoch token is rejected once sessionEpoch > 1
+    const legacyPayload = Buffer.from(
+      JSON.stringify({ v: 1, iat: Date.now(), exp: Date.now() + 60_000 }),
+      "utf8",
+    ).toString("base64url");
+    const legacySig = createHmac("sha256", authAfter.sessionSecret)
+      .update(legacyPayload)
+      .digest("base64url");
+    const legacyToken = `${legacyPayload}.${legacySig}`;
+    expect(verifySessionToken(legacyToken, authAfter.sessionSecret, Date.now(), 1)).toBe(true);
+    expect(verifySessionToken(legacyToken, authAfter.sessionSecret)).toBe(false);
+
+    // Logout revokes both hcc_session and hcc_term_sess and clears both cookies
+    const loginRes = await loginPost(
+      new Request("http://127.0.0.1:3847/api/auth/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ passphrase: "aurora-secure-passphrase-2026" }),
+      }),
+    );
+    const freshCookie = (loginRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+    const { secret } = enrollTotp("owner@tailnet.ts.net");
+    const nowMs = Date.now();
+    const code = computeTotpCode(secret, Math.floor(nowMs / 1000 / 30));
+    const unlock = verifyTerminalTotp(code, nowMs);
+    expect(unlock.ok).toBe(true);
+    const termToken = unlock.ok ? unlock.sessionToken : "";
+    expect(validateTerminalSession(termToken, nowMs)).toBe(true);
+
+    const logoutRes = await logoutPost(
+      new Request("http://127.0.0.1:3847/api/auth/logout", {
+        method: "POST",
+        headers: {
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+          Cookie: `${freshCookie}; ${TERMINAL_COOKIE}=${termToken}`,
+        },
+      }),
+    );
+    expect(logoutRes.status).toBe(200);
+    const setCookies = logoutRes.headers.getSetCookie().join("\n");
+    expect(setCookies).toContain(`${SESSION_COOKIE}=`);
+    expect(setCookies).toContain(`${TERMINAL_COOKIE}=`);
+    expect(validateTerminalSession(termToken, nowMs)).toBe(false);
+
+    const afterLogoutSetup = await setupGet(
+      new Request("http://127.0.0.1:3847/api/setup", {
+        headers: { Cookie: freshCookie },
+      }),
+    );
+    expect(afterLogoutSetup.status).toBe(401);
+  });
+
+  it("blocks Tailscale Funnel requests globally in proxy, auth helpers, and routes (M-03)", async () => {
+    const boot = await bootstrapPost(
+      new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ passphrase: "aurora-secure-passphrase-2026" }),
+      }),
+    );
+    const cookiePair = (boot.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const ingestToken = getAuthState().ingestToken;
+
+    const funnelReq = new Request("http://127.0.0.1:3847/api/setup", {
+      headers: {
+        Cookie: cookiePair,
+        Authorization: `Bearer ${ingestToken}`,
+        "Tailscale-Funnel-Request": "?1",
+      },
+    });
+    expect(isFunnelRequest(funnelReq)).toBe(true);
+    expect(isAuthenticatedRequest(funnelReq)).toBe(false);
+    expect(verifyIngestRequest(funnelReq)).toBe(false);
+
+    const setupFunnelRes = await setupGet(funnelReq);
+    expect(setupFunnelRes.status).toBe(403);
+
+    const proxyBlocked = proxy(
+      new NextRequest("http://127.0.0.1:3847/api/network/state", {
+        headers: { "Tailscale-Funnel-Request": "?1" },
+      }),
+    );
+    expect(proxyBlocked.status).toBe(403);
+
+    const proxyAllowed = proxy(
+      new NextRequest("http://127.0.0.1:3847/api/network/state"),
+    );
+    expect(proxyAllowed.status).not.toBe(403);
+  });
+
+  it("moves ingest token reveal from GET query param to same-origin POST (M-06)", async () => {
+    const boot = await bootstrapPost(
+      new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ passphrase: "aurora-secure-passphrase-2026" }),
+      }),
+    );
+    const cookiePair = (boot.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const expectedToken = getAuthState().ingestToken;
+
+    const getRes = await setupGet(
+      new Request("http://127.0.0.1:3847/api/setup?revealToken=1", {
+        headers: { Cookie: cookiePair },
+      }),
+    );
+    expect(getRes.status).toBe(200);
+    const getData = (await getRes.json()) as { auth: { ingestToken?: string } };
+    expect(getData.auth.ingestToken).toBeUndefined();
+
+    const crossOriginReveal = await setupPost(
+      new Request("http://127.0.0.1:3847/api/setup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookiePair,
+          Origin: "https://evil.example",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ action: "reveal_ingest_token" }),
+      }),
+    );
+    expect(crossOriginReveal.status).toBe(403);
+
+    const postRes = await setupPost(
+      new Request("http://127.0.0.1:3847/api/setup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookiePair,
+          Origin: "http://127.0.0.1:3847",
+          Host: "127.0.0.1:3847",
+        },
+        body: JSON.stringify({ action: "reveal_ingest_token" }),
+      }),
+    );
+    expect(postRes.status).toBe(200);
+    const postData = (await postRes.json()) as { ok: boolean; ingestToken?: string };
+    expect(postData.ok).toBe(true);
+    expect(postData.ingestToken).toBe(expectedToken);
   });
 });

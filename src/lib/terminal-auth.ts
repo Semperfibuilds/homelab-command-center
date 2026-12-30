@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
+
+export const TERMINAL_COOKIE = "hcc_term_sess";
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const TOTP_PERIOD = 30;
@@ -35,7 +37,45 @@ interface TerminalSession {
   expiresAt: number;
 }
 
+interface TerminalSessionStore {
+  version: 1;
+  sessions: Record<string, number>;
+}
+
 const activeSessions = new Map<string, TerminalSession>();
+
+function sessionsFilePath(): string {
+  return path.join(getDataDir(), "terminal-sessions.json");
+}
+
+function hashSessionToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function readSessionStore(): Record<string, number> {
+  const raw = readJsonWithRecovery<Partial<TerminalSessionStore> | null>(
+    sessionsFilePath(),
+    null,
+  );
+  if (!raw || typeof raw.sessions !== "object" || !raw.sessions) {
+    return {};
+  }
+  const clean: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw.sessions)) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
+function writeSessionStore(sessions: Record<string, number>): void {
+  atomicWriteJson(
+    sessionsFilePath(),
+    { version: 1, sessions } satisfies TerminalSessionStore,
+    { privateFile: true },
+  );
+}
 
 function totpFilePath(): string {
   return path.join(getDataDir(), "terminal-2fa.json");
@@ -124,7 +164,7 @@ export function isTerminalKilled(): boolean {
 
 export function setTerminalKillSwitch(active: boolean, reason = ""): void {
   if (active) {
-    activeSessions.clear();
+    revokeAllTerminalSessions();
     atomicWriteJson(
       killFilePath(),
       { disabledAt: new Date().toISOString(), reason } satisfies TerminalKillRecord,
@@ -202,6 +242,7 @@ export function enrollTotp(account = "owner@example.ts.net"): {
     lastUsedStep: -1,
   };
   atomicWriteJson(totpFilePath(), record, { privateFile: true });
+  revokeAllTerminalSessions();
   appendTerminalAudit("totp_enrolled", `Enrolled 2FA for ${account}`);
   return {
     secret,
@@ -252,7 +293,14 @@ export function verifyTerminalTotp(
     atomicWriteJson(totpFilePath(), record, { privateFile: true });
 
     const token = randomBytes(32).toString("base64url");
-    activeSessions.set(token, { token, expiresAt: nowMs + TERMINAL_SESSION_TTL_MS });
+    const expiresAt = nowMs + TERMINAL_SESSION_TTL_MS;
+    activeSessions.set(token, { token, expiresAt });
+    const sessions = readSessionStore();
+    for (const [k, exp] of Object.entries(sessions)) {
+      if (exp <= nowMs) delete sessions[k];
+    }
+    sessions[hashSessionToken(token)] = expiresAt;
+    writeSessionStore(sessions);
     appendTerminalAudit("unlock_ok", "Unlocked terminal session with TOTP");
     return { ok: true, sessionToken: token };
   }
@@ -285,17 +333,36 @@ export function verifyTerminalTotp(
 
 export function validateTerminalSession(token: string | undefined, nowMs = Date.now()): boolean {
   if (!token || isTerminalKilled()) return false;
-  const sess = activeSessions.get(token);
-  if (!sess) return false;
-  if (sess.expiresAt <= nowMs) {
+  const key = hashSessionToken(token);
+  const sessions = readSessionStore();
+  const expiresAt = sessions[key];
+  if (typeof expiresAt !== "number") {
     activeSessions.delete(token);
+    return false;
+  }
+  if (expiresAt <= nowMs) {
+    activeSessions.delete(token);
+    delete sessions[key];
+    writeSessionStore(sessions);
     return false;
   }
   return true;
 }
 
 export function revokeTerminalSession(token: string | undefined): void {
-  if (token) activeSessions.delete(token);
+  if (!token) return;
+  activeSessions.delete(token);
+  const sessions = readSessionStore();
+  const key = hashSessionToken(token);
+  if (key in sessions) {
+    delete sessions[key];
+    writeSessionStore(sessions);
+  }
+}
+
+export function revokeAllTerminalSessions(): void {
+  activeSessions.clear();
+  writeSessionStore({});
 }
 
 export function getTerminalStatus(sessionToken?: string) {

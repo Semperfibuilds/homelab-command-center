@@ -72,9 +72,15 @@ export function SetupView({
       setRevealedToken(null);
       return;
     }
-    const res = await fetch("/api/setup?revealToken=1", { cache: "no-store" });
-    const payload = (await res.json()) as SetupApiResponse;
-    if (payload.auth?.ingestToken) setRevealedToken(payload.auth.ingestToken);
+    const res = await fetch("/api/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reveal_ingest_token" }),
+      cache: "no-store",
+    });
+    if (!res.ok) return;
+    const payload = (await res.json()) as { ok?: boolean; ingestToken?: string };
+    if (payload.ingestToken) setRevealedToken(payload.ingestToken);
   }
 
   async function rotateToken() {

@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import {
   isAuthenticatedRequest,
+  isFunnelRequest,
   isSameOriginRequest,
   NO_STORE_HEADERS,
   readCookie,
@@ -16,14 +17,15 @@ import {
   getTotpRecord,
   isTerminalFeatureEnabled,
   isTerminalKilled,
+  revokeAllTerminalSessions,
   revokeTerminalSession,
   setTerminalKillSwitch,
+  TERMINAL_COOKIE,
   validateTerminalSession,
   verifyTerminalTotp,
 } from "@/lib/terminal-auth";
 
 const execFileAsync = promisify(execFile);
-const TERMINAL_COOKIE = "hcc_term_sess";
 
 const ALLOWLISTED_COMMANDS: Record<string, { bin: string; args: string[]; label: string }> = {
   uptime: { bin: "uptime", args: [], label: "System uptime & load" },
@@ -36,7 +38,7 @@ const ALLOWLISTED_COMMANDS: Record<string, { bin: string; args: string[]; label:
 };
 
 function rejectFunnel(request: Request): NextResponse | null {
-  if (request.headers.get("tailscale-funnel-request")) {
+  if (isFunnelRequest(request)) {
     return NextResponse.json(
       { error: "Public Tailscale Funnel access to the terminal is permanently blocked." },
       { status: 403, headers: NO_STORE_HEADERS },
@@ -45,15 +47,32 @@ function rejectFunnel(request: Request): NextResponse | null {
   return null;
 }
 
+function rejectUnauthorizedOwner(request: Request): NextResponse | null {
+  const expectedOwner = process.env.TERMINAL_OWNER_LOGIN?.trim().toLowerCase();
+  if (!expectedOwner || process.env.TRUST_PROXY !== "true") {
+    return null;
+  }
+  const actualOwner = request.headers.get("tailscale-user-login")?.trim().toLowerCase();
+  if (!actualOwner || actualOwner !== expectedOwner) {
+    return NextResponse.json(
+      { error: "Access denied: Tailscale identity does not match TERMINAL_OWNER_LOGIN." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
+  return null;
+}
+
 export async function GET(request: Request) {
+  const funnelBlock = rejectFunnel(request);
+  if (funnelBlock) return funnelBlock;
   if (!isAuthenticatedRequest(request)) {
     return NextResponse.json(
       { error: "Authentication required" },
       { status: 401, headers: NO_STORE_HEADERS },
     );
   }
-  const funnelBlock = rejectFunnel(request);
-  if (funnelBlock) return funnelBlock;
+  const ownerBlock = rejectUnauthorizedOwner(request);
+  if (ownerBlock) return ownerBlock;
 
   const termCookie = readCookie(request, TERMINAL_COOKIE);
   return NextResponse.json(
@@ -69,6 +88,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const funnelBlock = rejectFunnel(request);
+  if (funnelBlock) return funnelBlock;
   if (!isAuthenticatedRequest(request)) {
     return NextResponse.json(
       { error: "Authentication required" },
@@ -81,8 +102,15 @@ export async function POST(request: Request) {
       { status: 403, headers: NO_STORE_HEADERS },
     );
   }
-  const funnelBlock = rejectFunnel(request);
-  if (funnelBlock) return funnelBlock;
+  const ownerBlock = rejectUnauthorizedOwner(request);
+  if (ownerBlock) return ownerBlock;
+
+  if (!isTerminalFeatureEnabled()) {
+    return NextResponse.json(
+      { error: "Web terminal is disabled (set TERMINAL_ENABLED=true to enable)." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
 
   let body: { action?: unknown; code?: unknown; command?: unknown; account?: unknown } = {};
   try {
@@ -98,26 +126,24 @@ export async function POST(request: Request) {
 
   if (body.action === "enroll") {
     // Prevent re-enrollment from discarding an existing TOTP secret or bypassing persisted lockout.
+    // An existing terminal session cookie alone is NOT sufficient to rotate an enrolled secret.
     const existing = getTotpRecord();
     if (existing) {
-      const hasUnlockedSession = validateTerminalSession(termCookie);
-      if (!hasUnlockedSession) {
-        if (!body.code) {
-          return NextResponse.json(
-            {
-              error:
-                "2FA is already enrolled. Unlock the terminal or provide a valid current 6-digit code to re-enroll.",
-            },
-            { status: 403, headers: NO_STORE_HEADERS },
-          );
-        }
-        const check = verifyTerminalTotp(String(body.code));
-        if (!check.ok) {
-          return NextResponse.json(
-            { error: check.error, lockedUntilMs: check.lockedUntilMs },
-            { status: check.lockedUntilMs ? 429 : 401, headers: NO_STORE_HEADERS },
-          );
-        }
+      if (!body.code) {
+        return NextResponse.json(
+          {
+            error:
+              "2FA is already enrolled. Provide a fresh valid 6-digit authenticator code to rotate it.",
+          },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+      const check = verifyTerminalTotp(String(body.code));
+      if (!check.ok) {
+        return NextResponse.json(
+          { error: check.error, lockedUntilMs: check.lockedUntilMs },
+          { status: check.lockedUntilMs ? 429 : 401, headers: NO_STORE_HEADERS },
+        );
       }
     }
     const account =
@@ -125,7 +151,10 @@ export async function POST(request: Request) {
         ? body.account.trim().slice(0, 80)
         : "owner@example.ts.net";
     const enrolled = enrollTotp(account);
-    return NextResponse.json({ ok: true, ...enrolled }, { headers: NO_STORE_HEADERS });
+    revokeAllTerminalSessions();
+    const res = NextResponse.json({ ok: true, ...enrolled }, { headers: NO_STORE_HEADERS });
+    res.cookies.set(TERMINAL_COOKIE, "", { ...sessionCookieOptions(request), maxAge: 0 });
+    return res;
   }
 
   if (body.action === "unlock") {

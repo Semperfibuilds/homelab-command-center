@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import {
   getAuthState,
   isAuthenticatedRequest,
+  isFunnelRequest,
   isSameOriginRequest,
   maskSecret,
   NO_STORE_HEADERS,
@@ -14,6 +15,12 @@ import { validateOllamaUrl, validateOutboundUrl } from "@/lib/ssrf";
 import { detectTailscaleNetwork } from "@/lib/tailscale";
 
 export async function GET(request: Request) {
+  if (isFunnelRequest(request)) {
+    return NextResponse.json(
+      { error: "Public Tailscale Funnel access is permanently blocked." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
   if (!isAuthenticatedRequest(request)) {
     return NextResponse.json(
       { error: "Authentication required" },
@@ -25,8 +32,6 @@ export async function GET(request: Request) {
   const auth = getAuthState();
   const liveBots = readStoredLiveBotsState();
   const ts = await detectTailscaleNetwork(config.deviceLabels, config.tailscaleTailnet);
-  const url = new URL(request.url);
-  const revealToken = url.searchParams.get("revealToken") === "1";
 
   return NextResponse.json(
     {
@@ -36,7 +41,6 @@ export async function GET(request: Request) {
         passphraseSource: auth.passphraseSource,
         ingestTokenSource: auth.ingestTokenSource,
         ingestTokenPreview: maskSecret(auth.ingestToken),
-        ingestToken: revealToken ? auth.ingestToken : undefined,
       },
       bots: {
         hasLiveIngest: Boolean(liveBots),
@@ -49,6 +53,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  if (isFunnelRequest(request)) {
+    return NextResponse.json(
+      { error: "Public Tailscale Funnel access is permanently blocked." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
   if (!isAuthenticatedRequest(request)) {
     return NextResponse.json(
       { error: "Authentication required" },
@@ -69,6 +79,14 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "Invalid JSON body" },
       { status: 400, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  if (body.action === "reveal_ingest_token") {
+    const auth = getAuthState();
+    return NextResponse.json(
+      { ok: true, ingestToken: auth.ingestToken },
+      { headers: NO_STORE_HEADERS },
     );
   }
 

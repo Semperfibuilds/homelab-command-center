@@ -29,6 +29,7 @@ interface StoredAuthRecord {
   passphraseHash?: string;
   sessionSecret: string;
   ingestToken: string;
+  sessionEpoch: number;
   supersededEnvIngestHash?: string;
   createdAt: string;
   updatedAt: string;
@@ -196,12 +197,20 @@ function ensureStoredAuth(): StoredAuthRecord {
       ? existing.ingestToken
       : randomBytes(24).toString("base64url");
 
+  const sessionEpoch =
+    typeof existing?.sessionEpoch === "number" &&
+    Number.isInteger(existing.sessionEpoch) &&
+    existing.sessionEpoch >= 1
+      ? existing.sessionEpoch
+      : 1;
+
   const record: StoredAuthRecord = {
     version: 1,
     passphraseSalt: existing?.passphraseSalt,
     passphraseHash: existing?.passphraseHash,
     sessionSecret,
     ingestToken,
+    sessionEpoch,
     supersededEnvIngestHash: existing?.supersededEnvIngestHash,
     createdAt: existing?.createdAt || now,
     updatedAt: existing?.updatedAt || now,
@@ -210,7 +219,8 @@ function ensureStoredAuth(): StoredAuthRecord {
   if (
     !existing ||
     existing.sessionSecret !== sessionSecret ||
-    existing.ingestToken !== ingestToken
+    existing.ingestToken !== ingestToken ||
+    existing.sessionEpoch !== sessionEpoch
   ) {
     atomicWriteJson(filePath, record, { privateFile: true });
   }
@@ -250,6 +260,7 @@ export interface ResolvedAuthState {
   needsBootstrap: boolean;
   passphraseSource: "env" | "file" | "none";
   sessionSecret: string;
+  sessionEpoch: number;
   ingestToken: string;
   ingestTokenSource: "env" | "file";
 }
@@ -278,6 +289,7 @@ export function getAuthState(): ResolvedAuthState {
       needsBootstrap: false,
       passphraseSource: "env",
       sessionSecret,
+      sessionEpoch: stored.sessionEpoch,
       ingestToken,
       ingestTokenSource,
     };
@@ -289,6 +301,7 @@ export function getAuthState(): ResolvedAuthState {
       needsBootstrap: false,
       passphraseSource: "file",
       sessionSecret,
+      sessionEpoch: stored.sessionEpoch,
       ingestToken,
       ingestTokenSource,
     };
@@ -299,6 +312,7 @@ export function getAuthState(): ResolvedAuthState {
     needsBootstrap: true,
     passphraseSource: "none",
     sessionSecret,
+    sessionEpoch: stored.sessionEpoch,
     ingestToken,
     ingestTokenSource,
   };
@@ -323,9 +337,21 @@ export function bootstrapPassphrase(passphrase: string): {
   const { salt, hash } = hashPassphrase(clean);
   stored.passphraseSalt = salt;
   stored.passphraseHash = hash;
+  stored.sessionEpoch = (stored.sessionEpoch || 1) + 1;
   stored.updatedAt = new Date().toISOString();
   atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
   return { ok: true };
+}
+
+export function revokeAllDashboardSessions(): void {
+  const stored = ensureStoredAuth();
+  stored.sessionEpoch = (stored.sessionEpoch || 1) + 1;
+  stored.updatedAt = new Date().toISOString();
+  atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+}
+
+export function isFunnelRequest(request: Request): boolean {
+  return request.headers.has("tailscale-funnel-request");
 }
 
 export function verifyPassphrase(candidate: string): boolean {
@@ -365,8 +391,21 @@ function sign(payload: string, secret: string): string {
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
-export function createSessionToken(secret: string, now = Date.now()): string {
-  const payload = encodePayload({ v: 1, iat: now, exp: now + SESSION_TTL_MS });
+export function createSessionToken(
+  secret: string,
+  now = Date.now(),
+  epoch?: number,
+): string {
+  const resolvedEpoch =
+    typeof epoch === "number" && Number.isInteger(epoch) && epoch >= 1
+      ? epoch
+      : ensureStoredAuth().sessionEpoch;
+  const payload = encodePayload({
+    v: 1,
+    epoch: resolvedEpoch,
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+  });
   return `${payload}.${sign(payload, secret)}`;
 }
 
@@ -374,6 +413,7 @@ export function verifySessionToken(
   token: string | undefined,
   secret: string,
   now = Date.now(),
+  expectedEpoch?: number,
 ): boolean {
   if (!token) return false;
   const parts = token.split(".");
@@ -388,8 +428,23 @@ export function verifySessionToken(
   try {
     const parsed = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
-    ) as { v?: unknown; exp?: unknown };
-    return parsed.v === 1 && typeof parsed.exp === "number" && parsed.exp > now;
+    ) as { v?: unknown; epoch?: unknown; exp?: unknown };
+    if (parsed.v !== 1 || typeof parsed.exp !== "number" || parsed.exp <= now) {
+      return false;
+    }
+    const requiredEpoch =
+      typeof expectedEpoch === "number" &&
+      Number.isInteger(expectedEpoch) &&
+      expectedEpoch >= 1
+        ? expectedEpoch
+        : ensureStoredAuth().sessionEpoch;
+    if (parsed.epoch === undefined) {
+      return requiredEpoch === 1;
+    }
+    if (typeof parsed.epoch !== "number" || !Number.isInteger(parsed.epoch)) {
+      return false;
+    }
+    return parsed.epoch === requiredEpoch;
   } catch {
     return false;
   }
@@ -440,10 +495,11 @@ export function sessionCookieOptions(request?: Request) {
 }
 
 export function isAuthenticatedRequest(request: Request): boolean {
+  if (isFunnelRequest(request)) return false;
   const state = getAuthState();
   if (!state.configured) return false;
   const token = readCookie(request, SESSION_COOKIE);
-  return verifySessionToken(token, state.sessionSecret);
+  return verifySessionToken(token, state.sessionSecret, Date.now(), state.sessionEpoch);
 }
 
 export function readBearerToken(request: Request): string | null {
@@ -454,6 +510,7 @@ export function readBearerToken(request: Request): string | null {
 }
 
 export function verifyIngestRequest(request: Request): boolean {
+  if (isFunnelRequest(request)) return false;
   const provided = readBearerToken(request);
   if (!provided) return false;
   const state = getAuthState();
