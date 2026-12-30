@@ -68,9 +68,17 @@ function Test-ForbiddenPurgeTarget([string]$TargetPath) {
   if ($norm -ieq $root) {
     return $true
   }
-  $homeNorm = Get-NormalizedPath $env:USERPROFILE
-  if (-not [string]::IsNullOrEmpty($homeNorm) -and ($norm -ieq $homeNorm)) {
-    return $true
+  foreach ($protectedHome in @($env:USERPROFILE, $HOME)) {
+    $homeNorm = Get-NormalizedPath $protectedHome
+    if (-not [string]::IsNullOrEmpty($homeNorm)) {
+      if ($norm -ieq $homeNorm) {
+        return $true
+      }
+      $normWithSep = $norm + [System.IO.Path]::DirectorySeparatorChar
+      if ($homeNorm.StartsWith($normWithSep, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+      }
+    }
   }
   $pwdNorm = Get-NormalizedPath (Get-Location).ProviderPath
   if (-not [string]::IsNullOrEmpty($pwdNorm) -and ($norm -ieq $pwdNorm)) {
@@ -95,16 +103,40 @@ function Test-SafeInstallPurgeTarget([string]$TargetPath) {
   return $false
 }
 
+function Test-HccDataDir([string]$TargetPath) {
+  if (-not (Test-Path -LiteralPath $TargetPath -PathType Container)) {
+    return $false
+  }
+  if (Test-Path -LiteralPath (Join-Path $TargetPath ".hcc-managed-data") -PathType Leaf) {
+    return $true
+  }
+  # Legacy HCC data directories created before .hcc-managed-data existed
+  $authPath = Join-Path $TargetPath "auth.json"
+  if (Test-Path -LiteralPath $authPath -PathType Leaf) {
+    $authContent = Get-Content -LiteralPath $authPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+    if ($authContent -and ($authContent -match '"passphraseHash"')) {
+      foreach ($stateFile in @("network-aux.json", "topology-layout.json", "bots-state.json", "terminal-2fa.json", "webpush-vapid.json")) {
+        if (Test-Path -LiteralPath (Join-Path $TargetPath $stateFile) -PathType Leaf) {
+          return $true
+        }
+      }
+      $configPath = Join-Path $TargetPath "config.json"
+      if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+        $configContent = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+        if ($configContent -and ($configContent -match '"(ollamaUrl|demoMode)"')) {
+          return $true
+        }
+      }
+    }
+  }
+  return $false
+}
+
 function Test-SafeDataPurgeTarget([string]$TargetPath) {
   if (Test-ForbiddenPurgeTarget $TargetPath) {
     return $false
   }
-  foreach ($marker in @(".hcc-managed-data", "config.json", "auth.json", "network.json", "bots.json")) {
-    if (Test-Path -LiteralPath (Join-Path $TargetPath $marker)) {
-      return $true
-    }
-  }
-  return $false
+  return (Test-HccDataDir $TargetPath)
 }
 
 function Stop-ExistingServer {
@@ -151,7 +183,7 @@ if ($Uninstall -or $Purge) {
             Remove-Item -LiteralPath $DataDir -Recurse -Force
           }
         } else {
-          Write-Log "Warning: refusing to delete '$DataDir' because it lacks a .hcc-managed-data marker or known state files (or is root, USERPROFILE, or current directory)."
+          Write-Log "Warning: refusing to delete '$DataDir' because it lacks a .hcc-managed-data marker or verified legacy HCC state files (or is root, USERPROFILE/HOME, an ancestor of USERPROFILE/HOME, or current directory)."
         }
       }
     } elseif (Test-Path -LiteralPath $InstallDir) {
@@ -161,7 +193,7 @@ if ($Uninstall -or $Purge) {
           Remove-Item -LiteralPath $InstallDir -Recurse -Force
         }
       } else {
-        Write-Log "Warning: refusing to delete '$InstallDir' because it does not appear to be a managed Homelab Command Center directory (or is root, USERPROFILE, or current directory)."
+        Write-Log "Warning: refusing to delete '$InstallDir' because it does not appear to be a managed Homelab Command Center directory (or is root, USERPROFILE/HOME, an ancestor of USERPROFILE/HOME, or current directory)."
       }
     }
   } else {
@@ -202,6 +234,11 @@ if ($UsingLocalCheckout -and -not $Update) {
   Invoke-Step "git clone --depth 1 $RepoUrl $InstallDir" { git clone --depth 1 $RepoUrl $InstallDir }
 }
 
+# Prepare data dir (never adopt, mark, or change ACLs on a pre-existing non-empty unrelated dir)
+if ((Test-Path -LiteralPath $DataDir -PathType Container) -and ($null -ne (Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) -and -not (Test-HccDataDir $DataDir)) {
+  throw "Refusing to adopt pre-existing non-empty directory '$DataDir' as a Homelab Command Center data directory. Choose a new/empty directory or point to an existing Homelab Command Center data directory."
+}
+
 Invoke-Step "Create data directory $DataDir and restrict NTFS ACLs" {
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
   $markerFile = Join-Path $DataDir ".hcc-managed-data"
@@ -230,6 +267,22 @@ COMMAND_CENTER_INGEST_TOKEN=$ingestToken
 TERMINAL_ENABLED=false
 "@
     [System.IO.File]::WriteAllText($EnvFile, $envContent, $Utf8NoBom)
+  }
+} elseif (-not $NoServe) {
+  $envRaw = [System.IO.File]::ReadAllText($EnvFile, $Utf8NoBom)
+  $hasTrustProxy = $false
+  foreach ($envLine in ($envRaw -split "`r?`n")) {
+    if ($envLine.TrimStart([char]0xFEFF) -match '^\s*TRUST_PROXY=') {
+      $hasTrustProxy = $true
+      break
+    }
+  }
+  if (-not $hasTrustProxy) {
+    Invoke-Step "Append TRUST_PROXY=true to existing $EnvFile (UTF-8 no BOM)" {
+      $prefix = if ($envRaw.Length -gt 0 -and -not $envRaw.EndsWith("`n")) { "`n" } else { "" }
+      [System.IO.File]::AppendAllText($EnvFile, "${prefix}TRUST_PROXY=true`n", $Utf8NoBom)
+      Write-Log "Added TRUST_PROXY=true to existing $EnvFile for Tailscale Serve."
+    }
   }
 }
 

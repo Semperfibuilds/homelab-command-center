@@ -186,6 +186,208 @@ describe("Cross-platform installers & privacy scanner", () => {
     expect(ps1).toContain(".hcc-managed-data");
   });
 
+  it("enforces strict purge safety, non-adoption of unrelated DATA_DIR, and TRUST_PROXY update on existing .env", () => {
+    const scriptPath = path.join(ROOT, "install.sh");
+    const sh = fs.readFileSync(scriptPath, "utf8");
+    const ps1 = fs.readFileSync(path.join(ROOT, "install.ps1"), "utf8");
+
+    // Static assertions: install.sh
+    expect(sh).toContain('"$home_canon" == "$canon"/*');
+    expect(sh).toContain("is_hcc_data_dir");
+    expect(sh).toContain('"passphraseHash"');
+    expect(sh).toContain("network-aux.json");
+    expect(sh).toContain("topology-layout.json");
+    expect(sh).toContain("bots-state.json");
+    expect(sh).toContain("terminal-2fa.json");
+    expect(sh).toContain("webpush-vapid.json");
+    expect(sh).toContain("(ollamaUrl|demoMode)");
+    expect(sh).not.toMatch(/for\s+marker\s+in\s+".hcc-managed-data"\s+"config\.json"/);
+    expect(sh).toContain("Refusing to adopt pre-existing non-empty directory");
+    expect(sh.indexOf("Refusing to adopt pre-existing non-empty directory")).toBeLessThan(
+      sh.indexOf('run_cmd chmod 700 "$DATA_DIR"'),
+    );
+    expect(sh).toContain("^[[:space:]]*TRUST_PROXY=");
+    expect(sh).toContain("TRUST_PROXY=true");
+    expect(sh).toContain("[dry-run] append TRUST_PROXY=true");
+
+    // Static assertions: install.ps1
+    expect(ps1).toContain("@($env:USERPROFILE, $HOME)");
+    expect(ps1).toContain("StartsWith($normWithSep, [System.StringComparison]::OrdinalIgnoreCase)");
+    expect(ps1).toContain("Test-HccDataDir");
+    expect(ps1).toContain('"passphraseHash"');
+    expect(ps1).toContain("network-aux.json");
+    expect(ps1).toContain("topology-layout.json");
+    expect(ps1).toContain("bots-state.json");
+    expect(ps1).toContain("terminal-2fa.json");
+    expect(ps1).toContain("webpush-vapid.json");
+    expect(ps1).toContain("(ollamaUrl|demoMode)");
+    expect(ps1).not.toMatch(/@\("\.hcc-managed-data",\s*"config\.json",\s*"auth\.json"/);
+    expect(ps1).toContain("Refusing to adopt pre-existing non-empty directory");
+    expect(ps1.indexOf("Refusing to adopt pre-existing non-empty directory")).toBeLessThan(
+      ps1.indexOf("Protect-HccAcl -PathValue $DataDir -IsDirectory"),
+    );
+    expect(ps1).toContain("AppendAllText($EnvFile");
+    expect(ps1).toContain("TRUST_PROXY=true");
+    expect(ps1).toContain("Append TRUST_PROXY=true to existing");
+    expect(ps1).toContain("TrimStart([char]0xFEFF) -match '^\\s*TRUST_PROXY='");
+
+    if (!HAS_BASH) {
+      console.warn(
+        "[installers-test] Skipping strict purge/DATA_DIR/TRUST_PROXY bash sub-checks: bash is not installed on PATH.",
+      );
+      return;
+    }
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "hcc-strict-safety-"));
+    const tmpHome = path.join(tmpBase, "home");
+    const tmpCwd = path.join(tmpBase, "cwd");
+    const configOnlyDir = path.join(tmpBase, "config-only");
+    const authOnlyDir = path.join(tmpBase, "auth-only");
+    const managedDir = path.join(tmpBase, "managed-data");
+    const legacyDir = path.join(tmpBase, "legacy-data");
+    const ancestorDir = path.join(tmpBase, "ancestor-parent");
+    const nestedHome = path.join(ancestorDir, "nested-home");
+    const fakeInstall = path.join(tmpBase, "fake-install");
+    const emptyDataDir = path.join(tmpBase, "empty-data");
+
+    fs.mkdirSync(tmpHome, { recursive: true });
+    fs.mkdirSync(tmpCwd, { recursive: true });
+    fs.mkdirSync(configOnlyDir, { recursive: true });
+    fs.mkdirSync(authOnlyDir, { recursive: true });
+    fs.mkdirSync(managedDir, { recursive: true });
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.mkdirSync(nestedHome, { recursive: true });
+    fs.mkdirSync(path.join(fakeInstall, ".git"), { recursive: true });
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+
+    fs.writeFileSync(path.join(configOnlyDir, "config.json"), '{"unrelated":true}\n');
+    fs.writeFileSync(path.join(authOnlyDir, "auth.json"), '{"user":"demo"}\n');
+    fs.writeFileSync(path.join(managedDir, ".hcc-managed-data"), "");
+    fs.writeFileSync(path.join(managedDir, "dummy.json"), '{"ok":true}\n');
+    fs.writeFileSync(path.join(legacyDir, "auth.json"), '{"passphraseHash":"abc123"}\n');
+    fs.writeFileSync(path.join(legacyDir, "config.json"), '{"ollamaUrl":"http://127.0.0.1:11434"}\n');
+    fs.writeFileSync(path.join(ancestorDir, ".hcc-managed-data"), "");
+
+    const toBashPath = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
+    const isolatedEnv = {
+      ...process.env,
+      HOME: toBashPath(tmpHome),
+      XDG_RUNTIME_DIR: toBashPath(path.join(tmpHome, "no-xdg")),
+    };
+
+    try {
+      // 1. config.json-only directory survives --purge untouched
+      const configPurge = spawnSync("bash", [scriptPath, "--purge"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: { ...isolatedEnv, HCC_DATA_DIR: toBashPath(configOnlyDir) },
+      });
+      expect(configPurge.status).toBe(0);
+      expect(configPurge.stdout).toContain("refusing to delete");
+      expect(fs.existsSync(path.join(configOnlyDir, "config.json"))).toBe(true);
+
+      // 2. auth.json without passphraseHash survives --purge untouched
+      const authPurge = spawnSync("bash", [scriptPath, "--purge"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: { ...isolatedEnv, HCC_DATA_DIR: toBashPath(authOnlyDir) },
+      });
+      expect(authPurge.status).toBe(0);
+      expect(authPurge.stdout).toContain("refusing to delete");
+      expect(fs.existsSync(path.join(authOnlyDir, "auth.json"))).toBe(true);
+
+      // 3. .hcc-managed-data directory IS removed by --purge
+      const managedPurge = spawnSync("bash", [scriptPath, "--purge"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: { ...isolatedEnv, HCC_DATA_DIR: toBashPath(managedDir) },
+      });
+      expect(managedPurge.status).toBe(0);
+      expect(fs.existsSync(managedDir)).toBe(false);
+
+      // 4. Verified legacy HCC data dir IS removed by --purge
+      const legacyPurge = spawnSync("bash", [scriptPath, "--purge"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: { ...isolatedEnv, HCC_DATA_DIR: toBashPath(legacyDir) },
+      });
+      expect(legacyPurge.status).toBe(0);
+      expect(fs.existsSync(legacyDir)).toBe(false);
+
+      // 5. Strict ancestor of HOME survives --purge even if marker file exists
+      const ancestorPurge = spawnSync("bash", [scriptPath, "--purge"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: {
+          ...isolatedEnv,
+          HOME: toBashPath(nestedHome),
+          HCC_DATA_DIR: toBashPath(ancestorDir),
+        },
+      });
+      expect(ancestorPurge.status).toBe(0);
+      expect(ancestorPurge.stdout).toContain("refusing to delete");
+      expect(fs.existsSync(path.join(ancestorDir, ".hcc-managed-data"))).toBe(true);
+
+      // 6. Install refuses to adopt/mark/chmod a pre-existing non-empty unrelated DATA_DIR
+      const adoptRes = spawnSync("bash", [scriptPath, "--update", "--dry-run"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: {
+          ...isolatedEnv,
+          HCC_INSTALL_DIR: toBashPath(fakeInstall),
+          HCC_DATA_DIR: toBashPath(configOnlyDir),
+        },
+      });
+      expect(adoptRes.status).not.toBe(0);
+      expect(adoptRes.stderr).toContain("Refusing to adopt pre-existing non-empty directory");
+      expect(adoptRes.stdout).not.toContain("chmod 700");
+      expect(fs.existsSync(path.join(configOnlyDir, ".hcc-managed-data"))).toBe(false);
+
+      // 7. Existing .env without TRUST_PROXY= appends TRUST_PROXY=true when Serve is enabled
+      fs.writeFileSync(path.join(fakeInstall, ".env"), "HOSTNAME=127.0.0.1\nPORT=3847\n");
+      const envAppendRes = spawnSync("bash", [scriptPath, "--update", "--dry-run"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: {
+          ...isolatedEnv,
+          HCC_INSTALL_DIR: toBashPath(fakeInstall),
+          HCC_DATA_DIR: toBashPath(emptyDataDir),
+        },
+      });
+      expect(envAppendRes.status).toBe(0);
+      expect(envAppendRes.stdout).toContain("[dry-run] append TRUST_PROXY=true to");
+
+      // 8. Existing .env without TRUST_PROXY= does NOT append when --no-serve is set
+      const envNoServeRes = spawnSync("bash", [scriptPath, "--update", "--no-serve", "--dry-run"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: {
+          ...isolatedEnv,
+          HCC_INSTALL_DIR: toBashPath(fakeInstall),
+          HCC_DATA_DIR: toBashPath(emptyDataDir),
+        },
+      });
+      expect(envNoServeRes.status).toBe(0);
+      expect(envNoServeRes.stdout).not.toContain("append TRUST_PROXY=true");
+
+      // 9. Existing .env with explicit TRUST_PROXY=false is NEVER overridden
+      fs.writeFileSync(path.join(fakeInstall, ".env"), "HOSTNAME=127.0.0.1\nTRUST_PROXY=false\n");
+      const envExplicitFalseRes = spawnSync("bash", [scriptPath, "--update", "--dry-run"], {
+        cwd: tmpCwd,
+        encoding: "utf8",
+        env: {
+          ...isolatedEnv,
+          HCC_INSTALL_DIR: toBashPath(fakeInstall),
+          HCC_DATA_DIR: toBashPath(emptyDataDir),
+        },
+      });
+      expect(envExplicitFalseRes.status).toBe(0);
+      expect(envExplicitFalseRes.stdout).not.toContain("append TRUST_PROXY=true");
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
   it("flags personal emails, real tailnets, real CGNAT IPs, Slack URLs, and SSH keys", () => {
     const emailSample = ["Contact user", "@", "gmail", ".com for help"].join("");
     const tailnetSample = ["https://myhost.", "tail", "ab12cd", ".ts.net"].join("");

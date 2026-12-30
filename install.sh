@@ -102,7 +102,7 @@ is_forbidden_purge_target() {
   home_canon="$(canonical_dir "${HOME:-}")"
   pwd_canon="$(canonical_dir "$PWD")"
   [[ -z "$canon" || "$canon" == "/" ]] && return 0
-  [[ -n "$home_canon" && "$canon" == "$home_canon" ]] && return 0
+  [[ -n "$home_canon" && ( "$canon" == "$home_canon" || "$home_canon" == "$canon"/* ) ]] && return 0
   [[ -n "$pwd_canon" && "$canon" == "$pwd_canon" ]] && return 0
   return 1
 }
@@ -124,18 +124,33 @@ is_safe_install_purge_target() {
   return 1
 }
 
+is_hcc_data_dir() {
+  local target="$1"
+  [[ -d "$target" ]] || return 1
+  if [[ -f "$target/.hcc-managed-data" ]]; then
+    return 0
+  fi
+  # Legacy HCC data directories created before .hcc-managed-data existed
+  if [[ -f "$target/auth.json" ]] && grep -Fq '"passphraseHash"' "$target/auth.json" 2>/dev/null; then
+    local state_file
+    for state_file in "network-aux.json" "topology-layout.json" "bots-state.json" "terminal-2fa.json" "webpush-vapid.json"; do
+      if [[ -f "$target/$state_file" ]]; then
+        return 0
+      fi
+    done
+    if [[ -f "$target/config.json" ]] && grep -Eq '"(ollamaUrl|demoMode)"' "$target/config.json" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 is_safe_data_purge_target() {
   local target="$1"
   if is_forbidden_purge_target "$target"; then
     return 1
   fi
-  local marker
-  for marker in ".hcc-managed-data" "config.json" "auth.json" "network.json" "bots.json"; do
-    if [[ -f "$target/$marker" ]]; then
-      return 0
-    fi
-  done
-  return 1
+  is_hcc_data_dir "$target"
 }
 
 has_systemd_user_bus() {
@@ -173,7 +188,7 @@ uninstall_service() {
         log "Purging installation directory: $INSTALL_DIR"
         run_cmd rm -rf "$INSTALL_DIR"
       else
-        log "Warning: refusing to delete '$INSTALL_DIR' because it does not appear to be a managed Homelab Command Center directory (or is /, \$HOME, or \$PWD)."
+        log "Warning: refusing to delete '$INSTALL_DIR' because it does not appear to be a managed Homelab Command Center directory (or is /, \$HOME, an ancestor of \$HOME, or \$PWD)."
       fi
     fi
 
@@ -182,7 +197,7 @@ uninstall_service() {
         log "Purging data directory: $DATA_DIR"
         run_cmd rm -rf "$DATA_DIR"
       else
-        log "Warning: refusing to delete '$DATA_DIR' because it lacks a .hcc-managed-data marker or known state files (or is /, \$HOME, or \$PWD)."
+        log "Warning: refusing to delete '$DATA_DIR' because it lacks a .hcc-managed-data marker or verified legacy HCC state files (or is /, \$HOME, an ancestor of \$HOME, or \$PWD)."
       fi
     fi
 
@@ -232,7 +247,11 @@ else
   run_cmd git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
 fi
 
-# Prepare data dir & .env (never overwrite existing secrets)
+# Prepare data dir & .env (never overwrite existing secrets or adopt unrelated dirs)
+if [[ -d "$DATA_DIR" ]] && [[ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]] && ! is_hcc_data_dir "$DATA_DIR"; then
+  echo "Error: Refusing to adopt pre-existing non-empty directory '$DATA_DIR' as a Homelab Command Center data directory. Point HCC_DATA_DIR to a new/empty directory or an existing Homelab Command Center data directory." >&2
+  exit 1
+fi
 run_cmd mkdir -p "$DATA_DIR"
 run_cmd chmod 700 "$DATA_DIR"
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -270,8 +289,22 @@ EOF
     )
     chmod 600 "$ENV_FILE"
   fi
-elif [[ "$DEMO_MODE" -eq 1 ]]; then
-  log "Note: existing $ENV_FILE preserved. Toggle Demo Mode anytime inside Setup."
+else
+  if [[ "$NO_SERVE" -eq 0 ]] && ! grep -Eq '^[[:space:]]*TRUST_PROXY=' "$ENV_FILE"; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      printf '[dry-run] append TRUST_PROXY=true to %s\n' "$ENV_FILE"
+    else
+      if [[ -s "$ENV_FILE" && -n "$(tail -c 1 "$ENV_FILE")" ]]; then
+        printf '\nTRUST_PROXY=true\n' >>"$ENV_FILE"
+      else
+        printf 'TRUST_PROXY=true\n' >>"$ENV_FILE"
+      fi
+      log "Added TRUST_PROXY=true to existing $ENV_FILE for Tailscale Serve."
+    fi
+  fi
+  if [[ "$DEMO_MODE" -eq 1 ]]; then
+    log "Note: existing $ENV_FILE preserved. Toggle Demo Mode anytime inside Setup."
+  fi
 fi
 
 log "Installing dependencies and building standalone bundle..."
