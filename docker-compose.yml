@@ -1,0 +1,24 @@
+services:
+  homelab-command-center:
+    build: .
+    container_name: homelab-command-center
+    restart: unless-stopped
+    # Bind strictly to localhost; expose privately over Tailscale Serve (`tailscale serve --bg 3847`)
+    ports:
+      - "127.0.0.1:3847:3847"
+    environment:
+      - DATA_DIR=/data
+      - DEMO_MODE=${DEMO_MODE:-false}
+      - TERMINAL_ENABLED=${TERMINAL_ENABLED:-false}
+      - TAILSCALE_API_KEY=${TAILSCALE_API_KEY:-}
+      - TAILSCALE_TAILNET=${TAILSCALE_TAILNET:-}
+      - TAILSCALE_OAUTH_CLIENT_ID=${TAILSCALE_OAUTH_CLIENT_ID:-}
+      - TAILSCALE_OAUTH_CLIENT_SECRET=${TAILSCALE_OAUTH_CLIENT_SECRET:-}
+      - OLLAMA_URL=${OLLAMA_URL:-}
+    volumes:
+      - hcc-data:/data
+      # Optional (Linux): mount host Tailscale daemon socket for zero-config auto-detection
+      # - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro
+
+volumes:
+  hcc-data:

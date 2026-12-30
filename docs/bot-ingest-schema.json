@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Semperfibuilds/homelab-command-center/docs/bot-ingest-schema.json",
+  "title": "Homelab Command Center Bot Ingest Payload v1.0",
+  "description": "Generic JSON snapshot accepted by POST /api/bots/ingest with Bearer token authentication.",
+  "type": "object",
+  "required": ["bots"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0",
+      "default": "1.0"
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 UTC timestamp of when the snapshot was generated."
+    },
+    "divisions": {
+      "type": "array",
+      "description": "Optional custom division definitions. Automatically derived from bots if omitted.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "lead": { "type": ["string", "null"] },
+          "color": { "type": "string" }
+        }
+      }
+    },
+    "bots": {
+      "type": "array",
+      "description": "List of bots to render in the 3D office and fleet roster (may be empty).",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "id": { "type": "string", "description": "Stable unique identifier (auto-derived from slug if omitted)." },
+          "slug": { "type": "string", "description": "URL-safe slug." },
+          "name": { "type": "string", "description": "Display name." },
+          "title": { "type": "string", "description": "Role or subtitle." },
+          "division": {
+            "type": "string",
+            "description": "Sector assignment: command | engineering | operations | analytics | sentinel | studio (or custom)."
+          },
+          "reportsTo": { "type": "string" },
+          "color": { "type": "string", "description": "Optional hex accent color." },
+          "status": {
+            "type": "string",
+            "enum": ["working", "communicating", "waiting_on_human", "idle", "paused"],
+            "default": "idle"
+          },
+          "completionPct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+          "purpose": { "type": "string" },
+          "promptText": { "type": "string", "description": "Optional custom check-in prompt copied by the inspector." },
+          "currentActivity": { "type": "string" },
+          "provider": { "type": "string", "description": "Optional model or platform label (e.g. Grok, Claude, ChatGPT, Ollama)." },
+          "lastActiveAt": { "type": ["string", "null"], "format": "date-time" },
+          "hasItemsWaitingOnHuman": { "type": "boolean" },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["title"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "status": { "type": "string", "enum": ["open", "done", "blocked"] },
+                "completionPct": { "type": "number", "minimum": 0, "maximum": 100 }
+              }
+            }
+          },
+          "alertsForHuman": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["title"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "summary": { "type": "string" },
+                "severity": { "type": "string", "enum": ["critical", "warning", "info"] }
+              }
+            }
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["label", "url"],
+              "properties": {
+                "label": { "type": "string" },
+                "url": { "type": "string", "format": "uri" },
+                "kind": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "needsYou": {
+      "type": "array",
+      "description": "Decisions or approvals awaiting human input.",
+      "items": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "id": { "type": "string" },
+          "botId": { "type": "string" },
+          "botName": { "type": "string" },
+          "division": { "type": "string" },
+          "title": { "type": "string" },
+          "summary": { "type": "string" },
+          "priority": { "type": "string", "enum": ["high", "normal", "low"] }
+        }
+      }
+    },
+    "mailbox": {
+      "type": "array",
+      "description": "Recent inter-bot handoffs and briefings.",
+      "items": {
+        "type": "object",
+        "required": ["fromBot", "toBot", "subject"],
+        "properties": {
+          "id": { "type": "string" },
+          "fromBot": { "type": "string" },
+          "toBot": { "type": "string" },
+          "subject": { "type": "string" },
+          "status": { "type": "string" },
+          "preview": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "isOpen": { "type": "boolean" }
+        }
+      }
+    },
+    "activeComms": {
+      "type": "array",
+      "description": "Optional live bot-to-bot collaboration edges.",
+      "items": {
+        "type": "object",
+        "required": ["fromBotId", "toBotId"],
+        "properties": {
+          "fromBotId": { "type": "string" },
+          "toBotId": { "type": "string" },
+          "fromBot": { "type": "string" },
+          "toBot": { "type": "string" },
+          "label": { "type": "string" }
+        }
+      }
+    }
+  }
+}
