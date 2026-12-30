@@ -11,6 +11,9 @@ import { POST as loginPost } from "@/app/api/auth/login/route";
 import {
   checkLoginRateLimit,
   getAuthState,
+  getClientIp,
+  isSameOriginRequest,
+  requestIsHttps,
   resetLoginRateLimit,
   rotateIngestToken,
   SESSION_COOKIE,
@@ -189,5 +192,296 @@ describe("Auth & unauthenticated endpoint protection", () => {
       now + 20,
     );
     expect(blocked.allowed).toBe(false);
+  });
+
+  it("enforces same-origin checks against spoofed forwarded host, referer, scheme, and sec-fetch-site (H-03)", () => {
+    // X-Forwarded-Host must be ignored when TRUST_PROXY is unset or false
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Origin: "https://evil.example",
+            "X-Forwarded-Host": "evil.example",
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    process.env.TRUST_PROXY = "false";
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Origin: "http://evil.example",
+            "X-Forwarded-Host": "evil.example",
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    // Missing Origin must fall back to Referer validation
+    delete process.env.TRUST_PROXY;
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Referer: "https://evil.example/csrf.html",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Referer: "http://127.0.0.1:3847/settings",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Referer: "not-a-valid-url",
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    // Scheme mismatches must be rejected
+    expect(
+      isSameOriginRequest(
+        new Request("https://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Origin: "http://127.0.0.1:3847",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Origin: "https://127.0.0.1:3847",
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    // Sec-Fetch-Site enforcement
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            Origin: "http://127.0.0.1:3847",
+            "Sec-Fetch-Site": "cross-site",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            "Sec-Fetch-Site": "same-site",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            "Sec-Fetch-Site": "same-origin",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/setup", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            "Sec-Fetch-Site": "none",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    // Tailscale Serve scenario with TRUST_PROXY=true must succeed for HTTPS and reject HTTP downgrade
+    process.env.TRUST_PROXY = "true";
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            "X-Forwarded-Host": "node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Origin: "https://node.tailnet.ts.net",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            "X-Forwarded-Host": "evil.example, node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Origin: "https://evil.example",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameOriginRequest(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:3847",
+            "X-Forwarded-Host": "node.tailnet.ts.net",
+            "X-Forwarded-Proto": "https",
+            Origin: "http://node.tailnet.ts.net",
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("uses rightmost X-Forwarded-For and prefers X-Real-IP when TRUST_PROXY=true (H-06)", () => {
+    delete process.env.TRUST_PROXY;
+    expect(
+      getClientIp(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: {
+            "x-real-ip": "100.64.0.99",
+            "x-forwarded-for": "198.51.100.1, 100.64.0.50",
+          },
+        }),
+      ),
+    ).toBe("127.0.0.1");
+
+    process.env.TRUST_PROXY = "true";
+    expect(
+      getClientIp(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: { "x-forwarded-for": "198.51.100.1, 100.64.0.50" },
+        }),
+      ),
+    ).toBe("100.64.0.50");
+    expect(
+      getClientIp(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: {
+            "x-real-ip": "100.64.0.99",
+            "x-forwarded-for": "198.51.100.1, 100.64.0.50",
+          },
+        }),
+      ),
+    ).toBe("100.64.0.99");
+
+    // Rotating the attacker-controlled leftmost IP must still hit the 10-attempt per-IP cap
+    // without exhausting the global bucket or locking out a different legitimate IP.
+    resetLoginRateLimit();
+    const now = 1_760_000_000_000;
+    for (let i = 0; i < 10; i += 1) {
+      const res = checkLoginRateLimit(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: { "x-forwarded-for": `198.51.100.${i + 1}, 100.64.0.50` },
+        }),
+        now + i,
+      );
+      expect(res.allowed).toBe(true);
+    }
+    for (let i = 10; i < 26; i += 1) {
+      const blocked = checkLoginRateLimit(
+        new Request("http://127.0.0.1:3847/api/auth/login", {
+          headers: { "x-forwarded-for": `198.51.100.${i + 1}, 100.64.0.50` },
+        }),
+        now + i,
+      );
+      expect(blocked.allowed).toBe(false);
+    }
+
+    const legitimate = checkLoginRateLimit(
+      new Request("http://127.0.0.1:3847/api/auth/login", {
+        headers: { "x-forwarded-for": "100.64.0.1" },
+      }),
+      now + 30,
+    );
+    expect(legitimate.allowed).toBe(true);
+  });
+
+  it("gates X-Forwarded-Proto trust on TRUST_PROXY=true (M-01)", () => {
+    // Unset and false must ignore X-Forwarded-Proto
+    delete process.env.TRUST_PROXY;
+    expect(
+      requestIsHttps(
+        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+          headers: { "x-forwarded-proto": "https" },
+        }),
+      ),
+    ).toBe(false);
+    expect(requestIsHttps(new Request("https://127.0.0.1:3847/api/auth/bootstrap"))).toBe(
+      true,
+    );
+
+    process.env.TRUST_PROXY = "false";
+    expect(
+      requestIsHttps(
+        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+          headers: { "x-forwarded-proto": "https" },
+        }),
+      ),
+    ).toBe(false);
+
+    // TRUST_PROXY=true honors rightmost X-Forwarded-Proto
+    process.env.TRUST_PROXY = "true";
+    expect(
+      requestIsHttps(
+        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+          headers: { "x-forwarded-proto": "https" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      requestIsHttps(
+        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+          headers: { "x-forwarded-proto": "http, https" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      requestIsHttps(
+        new Request("http://127.0.0.1:3847/api/auth/bootstrap", {
+          headers: { "x-forwarded-proto": "https, http" },
+        }),
+      ),
+    ).toBe(false);
   });
 });

@@ -42,16 +42,23 @@ export function resetLoginRateLimit(): void {
   loginAttempts.clear();
 }
 
+function rightmostHeaderValue(value: string | null): string | undefined {
+  if (!value) return undefined;
+  const parts = value.split(",");
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const trimmed = parts[i]?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
 export function getClientIp(request: Request): string {
   // Only trust proxy forwarding headers when TRUST_PROXY=true is explicitly enabled.
   if (process.env.TRUST_PROXY === "true") {
-    const forwarded = request.headers.get("x-forwarded-for");
-    if (forwarded) {
-      const first = forwarded.split(",")[0]?.trim();
-      if (first) return first;
-    }
     const realIp = request.headers.get("x-real-ip")?.trim();
     if (realIp) return realIp;
+    const forwarded = rightmostHeaderValue(request.headers.get("x-forwarded-for"));
+    if (forwarded) return forwarded;
   }
   return "127.0.0.1";
 }
@@ -101,19 +108,38 @@ export function checkLoginRateLimit(
 }
 
 export function isSameOriginRequest(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+
   try {
-    const originHost = new URL(origin).host.toLowerCase();
-    const forwardedHost = request.headers
-      .get("x-forwarded-host")
-      ?.split(",")[0]
-      ?.trim()
-      .toLowerCase();
+    const forwardedHost =
+      process.env.TRUST_PROXY === "true"
+        ? rightmostHeaderValue(request.headers.get("x-forwarded-host"))?.toLowerCase()
+        : undefined;
     const hostHeader = request.headers.get("host")?.trim().toLowerCase();
     const urlHost = new URL(request.url).host.toLowerCase();
     const expectedHost = forwardedHost || hostHeader || urlHost;
-    return originHost === expectedHost;
+    const expectedProto = requestIsHttps(request) ? "https:" : "http:";
+
+    const origin = request.headers.get("origin");
+    if (origin !== null) {
+      const parsed = new URL(origin);
+      return (
+        parsed.protocol === expectedProto &&
+        parsed.host.toLowerCase() === expectedHost
+      );
+    }
+
+    const referer = request.headers.get("referer");
+    if (referer !== null) {
+      const parsed = new URL(referer);
+      return (
+        parsed.protocol === expectedProto &&
+        parsed.host.toLowerCase() === expectedHost
+      );
+    }
+
+    return !secFetchSite || secFetchSite === "same-origin" || secFetchSite === "none";
   } catch {
     return false;
   }
@@ -389,9 +415,11 @@ export function readCookie(request: Request, name: string): string | undefined {
 }
 
 export function requestIsHttps(request: Request): boolean {
-  const forwarded = request.headers.get("x-forwarded-proto");
-  if (forwarded) {
-    return forwarded.split(",")[0]?.trim() === "https";
+  if (process.env.TRUST_PROXY === "true") {
+    const forwarded = rightmostHeaderValue(request.headers.get("x-forwarded-proto"));
+    if (forwarded) {
+      return forwarded.toLowerCase() === "https";
+    }
   }
   try {
     return new URL(request.url).protocol === "https:";
