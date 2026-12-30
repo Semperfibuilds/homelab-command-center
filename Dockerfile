@@ -8,7 +8,8 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN npm run build
+RUN npm run build \
+  && rm -f /app/.next/standalone/.env /app/.next/standalone/.env.*
 
 FROM node:22-alpine AS runner
 WORKDIR /app

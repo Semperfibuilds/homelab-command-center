@@ -6,15 +6,13 @@ services:
     # Bind strictly to localhost; expose privately over Tailscale Serve (`tailscale serve --bg 3847`)
     ports:
       - "127.0.0.1:3847:3847"
+    env_file:
+      - path: .env
+        required: false
     environment:
       - DATA_DIR=/data
-      - DEMO_MODE=${DEMO_MODE:-false}
-      - TERMINAL_ENABLED=${TERMINAL_ENABLED:-false}
-      - TAILSCALE_API_KEY=${TAILSCALE_API_KEY:-}
-      - TAILSCALE_TAILNET=${TAILSCALE_TAILNET:-}
-      - TAILSCALE_OAUTH_CLIENT_ID=${TAILSCALE_OAUTH_CLIENT_ID:-}
-      - TAILSCALE_OAUTH_CLIENT_SECRET=${TAILSCALE_OAUTH_CLIENT_SECRET:-}
-      - OLLAMA_URL=${OLLAMA_URL:-}
+      - HOSTNAME=0.0.0.0
+      - PORT=3847
     volumes:
       - hcc-data:/data
       # Optional (Linux): mount host Tailscale daemon socket for zero-config auto-detection
