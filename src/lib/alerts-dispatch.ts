@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { getRuntimeConfig } from "./config-store";
-import { validateOutboundUrl } from "./ssrf";
+import { pinnedHttpsRequest, validateOutboundUrl } from "./ssrf";
 import { sendZeroPayloadPushWakeup } from "./web-push";
 
 export interface AlertDispatchPayload {
@@ -32,11 +32,10 @@ export async function dispatchAlertNotifications(
   if (webhookUrl) {
     try {
       const check = await validateOutboundUrl(webhookUrl);
-      if (check.ok && check.url) {
-        const res = await fetch(check.url.toString(), {
+      if (check.ok && check.url && check.resolvedIps?.length) {
+        const res = await pinnedHttpsRequest(check.url, check.resolvedIps, {
           method: "POST",
-          redirect: "manual",
-          signal: AbortSignal.timeout(5000),
+          timeoutMs: 5000,
           headers: {
             "Content-Type": "application/json",
             "User-Agent": "HomelabCommandCenter/1.0",

@@ -10,7 +10,7 @@ import {
 } from "@/lib/auth";
 import { readStoredLiveBotsState } from "@/lib/bots-store";
 import { getRuntimeConfig, updateRuntimeConfig } from "@/lib/config-store";
-import { validateOutboundUrl } from "@/lib/ssrf";
+import { validateOllamaUrl, validateOutboundUrl } from "@/lib/ssrf";
 import { detectTailscaleNetwork } from "@/lib/tailscale";
 
 export async function GET(request: Request) {
@@ -83,7 +83,16 @@ export async function POST(request: Request) {
   const patch: Record<string, unknown> = {};
   if (typeof body.demoMode === "boolean") patch.demoMode = body.demoMode;
   if (typeof body.forceDemoBots === "boolean") patch.forceDemoBots = body.forceDemoBots;
-  if (typeof body.ollamaUrl === "string") patch.ollamaUrl = body.ollamaUrl.trim();
+  if (typeof body.ollamaUrl === "string") {
+    const check = validateOllamaUrl(body.ollamaUrl);
+    if (!check.ok || check.normalized === undefined) {
+      return NextResponse.json(
+        { error: `Ollama URL rejected: ${check.error}` },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+    patch.ollamaUrl = check.normalized;
+  }
   if (typeof body.tailscaleTailnet === "string") patch.tailscaleTailnet = body.tailscaleTailnet.trim();
   if (typeof body.workspaceChatUrl === "string") patch.workspaceChatUrl = body.workspaceChatUrl.trim();
   if (typeof body.workspaceDocsUrl === "string") patch.workspaceDocsUrl = body.workspaceDocsUrl.trim();

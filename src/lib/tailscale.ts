@@ -5,6 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import { promisify } from "node:util";
+import { validateOllamaUrl } from "./ssrf";
 import type { DeviceKind, HomelabDevice, OllamaStatus, TailscaleDetection } from "./types";
 
 const execFileAsync = promisify(execFile);
@@ -498,13 +499,21 @@ async function probeSingleOllama(
   timeoutMs = 2000,
 ): Promise<OllamaStatus | null> {
   try {
-    const parsed = new URL(baseUrl);
-    if (!["http:", "https:"].includes(parsed.protocol)) {
+    const check = validateOllamaUrl(baseUrl);
+    if (!check.ok || !check.normalized || check.normalized === "auto" || check.normalized === "off") {
       return null;
     }
+    const targetUrl = check.normalized;
+    const parsed = new URL(targetUrl);
     const [tagsRes, psRes] = await Promise.all([
-      fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) }),
-      fetch(`${baseUrl}/api/ps`, { signal: AbortSignal.timeout(timeoutMs) }).catch(() => null),
+      fetch(`${targetUrl}/api/tags`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
+      fetch(`${targetUrl}/api/ps`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      }).catch(() => null),
     ]);
     if (!tagsRes.ok) {
       return null;
@@ -527,7 +536,7 @@ async function probeSingleOllama(
     }));
     return {
       available: true,
-      url: baseUrl,
+      url: targetUrl,
       hostLabel:
         hostLabelOverride ||
         (parsed.hostname === "127.0.0.1" ? os.hostname() : parsed.hostname),
@@ -549,7 +558,11 @@ export async function probeOllama(
   }
 
   if (clean.toLowerCase() !== "auto") {
-    const explicitUrl = clean.replace(/\/$/, "");
+    const check = validateOllamaUrl(clean);
+    if (!check.ok || !check.normalized || check.normalized === "auto" || check.normalized === "off") {
+      return { available: false, url: "", hostLabel: "", models: [], lastSpeedTest: null };
+    }
+    const explicitUrl = check.normalized;
     const hit = await probeSingleOllama(explicitUrl);
     if (hit) return hit;
     try {

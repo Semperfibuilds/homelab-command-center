@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { createPrivateKey, createSign, generateKeyPairSync } from "node:crypto";
 import path from "node:path";
-import { validateOutboundUrl } from "./ssrf";
+import { pinnedHttpsRequest, validateOutboundUrl } from "./ssrf";
 import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
 
 interface VapidKeyFile {
@@ -158,21 +158,20 @@ export async function sendZeroPayloadPushWakeup(): Promise<{ sent: number; faile
 
   for (const sub of subs.subscriptions) {
     const check = await validateOutboundUrl(sub.endpoint, { requirePushAllowlist: true });
-    if (!check.ok || !check.url) {
+    if (!check.ok || !check.url || !check.resolvedIps?.length) {
       failed += 1;
       continue;
     }
     try {
-      const res = await fetch(check.url.toString(), {
+      const res = await pinnedHttpsRequest(check.url, check.resolvedIps, {
         method: "POST",
-        redirect: "manual",
         headers: {
           TTL: "120",
           Urgency: "normal",
           Authorization: buildVapidAuthHeader(check.url, vapid),
           "Content-Length": "0",
         },
-        signal: AbortSignal.timeout(6000),
+        timeoutMs: 6000,
       });
       if (res.status === 404 || res.status === 410) {
         failed += 1;
