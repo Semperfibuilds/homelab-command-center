@@ -5,13 +5,18 @@ set -euo pipefail
 # Binds locally to 127.0.0.1:3847 and optionally exposes privately via Tailscale Serve (never Funnel).
 
 REPO_URL="${HCC_REPO_URL:-https://github.com/Semperfibuilds/homelab-command-center.git}"
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_INSTALL_DIR="$HOME/.homelab-command-center"
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]:-}" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+else
+  SCRIPT_DIR=""
+fi
 USING_LOCAL_CHECKOUT=0
-if [[ -z "${HCC_INSTALL_DIR:-}" && -f "$SCRIPT_DIR/package.json" && -f "$SCRIPT_DIR/src/app/page.tsx" ]]; then
+if [[ -z "${HCC_INSTALL_DIR:-}" && -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/package.json" && -f "$SCRIPT_DIR/src/app/page.tsx" ]] && grep -q '"name"[[:space:]]*:[[:space:]]*"homelab-command-center"' "$SCRIPT_DIR/package.json"; then
   INSTALL_DIR="$SCRIPT_DIR"
   USING_LOCAL_CHECKOUT=1
 else
-  INSTALL_DIR="${HCC_INSTALL_DIR:-$HOME/.homelab-command-center}"
+  INSTALL_DIR="${HCC_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 fi
 DATA_DIR="${HCC_DATA_DIR:-$INSTALL_DIR/data}"
 PORT="${HCC_PORT:-3847}"
@@ -35,7 +40,7 @@ Options:
   --no-serve     Skip automatic 'tailscale serve --bg $PORT' setup
   --update       Pull latest changes, rebuild, and restart service
   --uninstall    Stop and remove background service (keeps data in $DATA_DIR)
-  --purge        Uninstall AND delete $INSTALL_DIR including all data
+  --purge        Uninstall AND delete $INSTALL_DIR and $DATA_DIR (refuses local checkouts or unrelated dirs)
   --dry-run      Print planned steps without modifying the system
   -h, --help     Show this help message
 EOF
@@ -66,12 +71,87 @@ run_cmd() {
 
 OS="$(uname -s)"
 
+canonical_dir() {
+  local target="$1"
+  if [[ -z "$target" ]]; then
+    printf '%s\n' ""
+    return 0
+  fi
+  if [[ -d "$target" ]]; then
+    (cd -- "$target" 2>/dev/null && pwd -P) || {
+      local trimmed="$target"
+      while [[ "$trimmed" != "/" && "$trimmed" == */ ]]; do
+        trimmed="${trimmed%/}"
+      done
+      printf '%s\n' "${trimmed:-/}"
+    }
+  else
+    local trimmed="$target"
+    while [[ "$trimmed" != "/" && "$trimmed" == */ ]]; do
+      trimmed="${trimmed%/}"
+    done
+    printf '%s\n' "${trimmed:-/}"
+  fi
+}
+
+is_forbidden_purge_target() {
+  local target="$1"
+  [[ -z "$target" ]] && return 0
+  local canon home_canon pwd_canon
+  canon="$(canonical_dir "$target")"
+  home_canon="$(canonical_dir "${HOME:-}")"
+  pwd_canon="$(canonical_dir "$PWD")"
+  [[ -z "$canon" || "$canon" == "/" ]] && return 0
+  [[ -n "$home_canon" && "$canon" == "$home_canon" ]] && return 0
+  [[ -n "$pwd_canon" && "$canon" == "$pwd_canon" ]] && return 0
+  return 1
+}
+
+is_safe_install_purge_target() {
+  local target="$1"
+  if is_forbidden_purge_target "$target"; then
+    return 1
+  fi
+  if [[ -f "$target/package.json" ]] && grep -q '"name"[[:space:]]*:[[:space:]]*"homelab-command-center"' "$target/package.json"; then
+    return 0
+  fi
+  local target_canon default_canon
+  target_canon="$(canonical_dir "$target")"
+  default_canon="$(canonical_dir "$DEFAULT_INSTALL_DIR")"
+  if [[ "$target_canon" == "$default_canon" && ( -f "$target/.env" || -d "$target/.next" ) ]]; then
+    return 0
+  fi
+  return 1
+}
+
+is_safe_data_purge_target() {
+  local target="$1"
+  if is_forbidden_purge_target "$target"; then
+    return 1
+  fi
+  local marker
+  for marker in ".hcc-managed-data" "config.json" "auth.json" "network.json" "bots.json"; do
+    if [[ -f "$target/$marker" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+has_systemd_user_bus() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
 uninstall_service() {
   log "Removing Homelab Command Center service..."
   if [[ "$OS" == "Linux" ]] && command -v systemctl >/dev/null 2>&1; then
-    run_cmd systemctl --user disable --now homelab-command-center.service 2>/dev/null || true
+    if has_systemd_user_bus; then
+      run_cmd systemctl --user disable --now homelab-command-center.service 2>/dev/null || true
+    fi
     run_cmd rm -f "$HOME/.config/systemd/user/homelab-command-center.service"
-    run_cmd systemctl --user daemon-reload 2>/dev/null || true
+    if has_systemd_user_bus; then
+      run_cmd systemctl --user daemon-reload 2>/dev/null || true
+    fi
   elif [[ "$OS" == "Darwin" ]]; then
     PLIST="$HOME/Library/LaunchAgents/com.homelab.command-center.plist"
     run_cmd launchctl unload "$PLIST" 2>/dev/null || true
@@ -79,8 +159,34 @@ uninstall_service() {
   fi
 
   if [[ "$PURGE" -eq 1 ]]; then
-    log "Purging installation directory: $INSTALL_DIR"
-    run_cmd rm -rf "$INSTALL_DIR"
+    local install_canon data_canon data_inside_install=0
+    install_canon="$(canonical_dir "$INSTALL_DIR")"
+    data_canon="$(canonical_dir "$DATA_DIR")"
+    if [[ -n "$install_canon" && ( "$data_canon" == "$install_canon" || "$data_canon" == "$install_canon/"* ) ]]; then
+      data_inside_install=1
+    fi
+
+    if [[ "$USING_LOCAL_CHECKOUT" -eq 1 ]]; then
+      log "Refusing to delete local checkout at $INSTALL_DIR; remove it manually if desired."
+    elif [[ -e "$INSTALL_DIR" ]]; then
+      if is_safe_install_purge_target "$INSTALL_DIR"; then
+        log "Purging installation directory: $INSTALL_DIR"
+        run_cmd rm -rf "$INSTALL_DIR"
+      else
+        log "Warning: refusing to delete '$INSTALL_DIR' because it does not appear to be a managed Homelab Command Center directory (or is /, \$HOME, or \$PWD)."
+      fi
+    fi
+
+    if [[ -e "$DATA_DIR" ]] && [[ "$USING_LOCAL_CHECKOUT" -eq 1 || "$data_inside_install" -eq 0 ]]; then
+      if is_safe_data_purge_target "$DATA_DIR"; then
+        log "Purging data directory: $DATA_DIR"
+        run_cmd rm -rf "$DATA_DIR"
+      else
+        log "Warning: refusing to delete '$DATA_DIR' because it lacks a .hcc-managed-data marker or known state files (or is /, \$HOME, or \$PWD)."
+      fi
+    fi
+
+    log "Note: if Tailscale Serve was configured for port $PORT, review 'tailscale serve status' to remove it."
   else
     log "Data preserved at: $DATA_DIR (pass --purge to remove all data)."
   fi
@@ -129,24 +235,39 @@ fi
 # Prepare data dir & .env (never overwrite existing secrets)
 run_cmd mkdir -p "$DATA_DIR"
 run_cmd chmod 700 "$DATA_DIR"
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf '[dry-run] create %s/.hcc-managed-data (chmod 600)\n' "$DATA_DIR"
+else
+  if [[ ! -f "$DATA_DIR/.hcc-managed-data" ]]; then
+    (umask 077 && : >"$DATA_DIR/.hcc-managed-data")
+  fi
+  chmod 600 "$DATA_DIR/.hcc-managed-data"
+fi
 
 ENV_FILE="$INSTALL_DIR/.env"
+TRUST_PROXY_VALUE="$([[ "$NO_SERVE" -eq 1 ]] && echo "false" || echo "true")"
 if [[ ! -f "$ENV_FILE" ]]; then
   log "Generating secure .env configuration..."
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[dry-run] write %s (chmod 600) with DEMO_MODE=%s\n' "$ENV_FILE" "$DEMO_MODE"
+    printf '[dry-run] write %s (umask 077, chmod 600) with HOSTNAME=127.0.0.1 DEMO_MODE=%s TRUST_PROXY=%s\n' "$ENV_FILE" "$DEMO_MODE" "$TRUST_PROXY_VALUE"
   else
     SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
     INGEST_TOKEN="hcc_$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')"
-    cat >"$ENV_FILE" <<EOF
-HOST=127.0.0.1
+    DEMO_MODE_VALUE="$([[ "$DEMO_MODE" -eq 1 ]] && echo "true" || echo "false")"
+    (
+      umask 077
+      cat >"$ENV_FILE" <<EOF
+HOSTNAME=127.0.0.1
+BIND_HOST=127.0.0.1
 PORT=$PORT
 DATA_DIR=$DATA_DIR
-DEMO_MODE=$([[ "$DEMO_MODE" -eq 1 ]] && echo "true" || echo "false")
+DEMO_MODE=$DEMO_MODE_VALUE
+TRUST_PROXY=$TRUST_PROXY_VALUE
 COMMAND_CENTER_SESSION_SECRET=$SESSION_SECRET
 COMMAND_CENTER_INGEST_TOKEN=$INGEST_TOKEN
 TERMINAL_ENABLED=false
 EOF
+    )
     chmod 600 "$ENV_FILE"
   fi
 elif [[ "$DEMO_MODE" -eq 1 ]]; then
@@ -167,13 +288,15 @@ fi
 
 # Configure background service
 if [[ "$OS" == "Linux" ]] && command -v systemctl >/dev/null 2>&1; then
-  log "Configuring systemd user service..."
   SERVICE_DIR="$HOME/.config/systemd/user"
   SERVICE_FILE="$SERVICE_DIR/homelab-command-center.service"
-  run_cmd mkdir -p "$SERVICE_DIR"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[dry-run] write %s and enable systemd user unit\n' "$SERVICE_FILE"
-  else
+    log "Configuring systemd user service..."
+    run_cmd mkdir -p "$SERVICE_DIR"
+    printf '[dry-run] write %s, enable --now, and restart systemd user unit (if user D-Bus is active)\n' "$SERVICE_FILE"
+  elif has_systemd_user_bus; then
+    log "Configuring systemd user service..."
+    mkdir -p "$SERVICE_DIR"
     NODE_BIN="$(command -v node)"
     cat >"$SERVICE_FILE" <<EOF
 [Unit]
@@ -195,9 +318,14 @@ WantedBy=default.target
 EOF
     systemctl --user daemon-reload
     systemctl --user enable --now homelab-command-center.service
+    systemctl --user restart homelab-command-center.service
     if command -v loginctl >/dev/null 2>&1; then
-      loginctl enable-linger "$USER" 2>/dev/null || log "Note: run 'sudo loginctl enable-linger $USER' so the user service stays running after logout/reboot."
+      CURRENT_USER="${USER:-$(id -un)}"
+      loginctl enable-linger "$CURRENT_USER" 2>/dev/null || log "Note: run 'sudo loginctl enable-linger $CURRENT_USER' so the user service stays running after logout/reboot."
     fi
+  else
+    log "Note: systemctl is installed, but no active systemd user D-Bus session was detected."
+    log "Start manually with: cd $INSTALL_DIR && set -a && source .env && set +a && node .next/standalone/server.js"
   fi
 elif [[ "$OS" == "Darwin" ]]; then
   log "Configuring macOS LaunchAgent..."

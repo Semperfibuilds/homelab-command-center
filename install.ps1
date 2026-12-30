@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Homelab Command Center — Windows PowerShell Installer
 .DESCRIPTION
@@ -20,11 +20,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$DefaultInstallDir = Join-Path $env:USERPROFILE ".homelab-command-center"
 $UsingLocalCheckout = $false
 if (-not $PSBoundParameters.ContainsKey("InstallDir") -and $PSScriptRoot) {
   $LocalPkg = Join-Path $PSScriptRoot "package.json"
   $LocalPage = Join-Path $PSScriptRoot "src\app\page.tsx"
-  if ((Test-Path $LocalPkg) -and (Test-Path $LocalPage)) {
+  if ((Test-Path $LocalPkg) -and (Test-Path $LocalPage) -and ((Get-Content -LiteralPath $LocalPkg -Raw -Encoding UTF8) -match '"name"\s*:\s*"homelab-command-center"')) {
     $InstallDir = $PSScriptRoot
     $UsingLocalCheckout = $true
   }
@@ -32,6 +33,7 @@ if (-not $PSBoundParameters.ContainsKey("InstallDir") -and $PSScriptRoot) {
 $DataDir = Join-Path $InstallDir "data"
 $EnvFile = Join-Path $InstallDir ".env"
 $TaskName = "HomelabCommandCenter"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Write-Log([string]$Message) {
   Write-Host "[homelab-cc] $Message"
@@ -45,18 +47,122 @@ function Invoke-Step([string]$Description, [scriptblock]$Action) {
   }
 }
 
+function Get-NormalizedPath([string]$PathValue) {
+  if ([string]::IsNullOrWhiteSpace($PathValue)) {
+    return ""
+  }
+  $full = [System.IO.Path]::GetFullPath($PathValue)
+  $root = [System.IO.Path]::GetPathRoot($full)
+  if ($full -eq $root) {
+    return $full
+  }
+  return $full.TrimEnd([char[]]"\/")
+}
+
+function Test-ForbiddenPurgeTarget([string]$TargetPath) {
+  $norm = Get-NormalizedPath $TargetPath
+  if ([string]::IsNullOrEmpty($norm)) {
+    return $true
+  }
+  $root = [System.IO.Path]::GetPathRoot($norm)
+  if ($norm -ieq $root) {
+    return $true
+  }
+  $homeNorm = Get-NormalizedPath $env:USERPROFILE
+  if (-not [string]::IsNullOrEmpty($homeNorm) -and ($norm -ieq $homeNorm)) {
+    return $true
+  }
+  $pwdNorm = Get-NormalizedPath (Get-Location).ProviderPath
+  if (-not [string]::IsNullOrEmpty($pwdNorm) -and ($norm -ieq $pwdNorm)) {
+    return $true
+  }
+  return $false
+}
+
+function Test-SafeInstallPurgeTarget([string]$TargetPath) {
+  if (Test-ForbiddenPurgeTarget $TargetPath) {
+    return $false
+  }
+  $pkgPath = Join-Path $TargetPath "package.json"
+  if ((Test-Path -LiteralPath $pkgPath) -and ((Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8) -match '"name"\s*:\s*"homelab-command-center"')) {
+    return $true
+  }
+  $norm = Get-NormalizedPath $TargetPath
+  $defaultNorm = Get-NormalizedPath $DefaultInstallDir
+  if (($norm -ieq $defaultNorm) -and ((Test-Path -LiteralPath (Join-Path $TargetPath ".env")) -or (Test-Path -LiteralPath (Join-Path $TargetPath ".next")))) {
+    return $true
+  }
+  return $false
+}
+
+function Test-SafeDataPurgeTarget([string]$TargetPath) {
+  if (Test-ForbiddenPurgeTarget $TargetPath) {
+    return $false
+  }
+  foreach ($marker in @(".hcc-managed-data", "config.json", "auth.json", "network.json", "bots.json")) {
+    if (Test-Path -LiteralPath (Join-Path $TargetPath $marker)) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Stop-ExistingServer {
+  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  }
+  $serverJs = [System.IO.Path]::GetFullPath((Join-Path $InstallDir ".next\standalone\server.js"))
+  $serverProcs = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    $_.CommandLine -and ($_.CommandLine.IndexOf($serverJs, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+  }
+  foreach ($proc in $serverProcs) {
+    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 500
+}
+
+function Protect-HccAcl([string]$PathValue, [switch]$IsDirectory) {
+  $currentPrincipal = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+  if ($IsDirectory) {
+    & icacls $PathValue /inheritance:r /grant:r "${currentPrincipal}:(OI)(CI)(F)" "SYSTEM:(OI)(CI)(F)" | Out-Null
+  } else {
+    & icacls $PathValue /inheritance:r /grant:r "${currentPrincipal}:(F)" "SYSTEM:(F)" | Out-Null
+  }
+  if ($LASTEXITCODE -ne 0) {
+    Write-Log "Warning: could not restrict NTFS ACLs on $PathValue (icacls exit code $LASTEXITCODE)."
+  }
+}
+
 if ($Uninstall -or $Purge) {
   Write-Log "Removing Scheduled Task '$TaskName'..."
-  Invoke-Step "Unregister Scheduled Task $TaskName" {
+  Invoke-Step "Stop existing server and unregister Scheduled Task $TaskName" {
+    Stop-ExistingServer
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-      Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
     }
   }
   if ($Purge) {
-    Write-Log "Purging $InstallDir (including data)..."
-    Invoke-Step "Remove-Item -Recurse -Force $InstallDir" {
-      if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+    if ($UsingLocalCheckout) {
+      Write-Log "Refusing to delete local checkout at $InstallDir; remove it manually if desired."
+      if (Test-Path -LiteralPath $DataDir) {
+        if (Test-SafeDataPurgeTarget $DataDir) {
+          Write-Log "Purging data directory: $DataDir"
+          Invoke-Step "Remove-Item -Recurse -Force $DataDir" {
+            Remove-Item -LiteralPath $DataDir -Recurse -Force
+          }
+        } else {
+          Write-Log "Warning: refusing to delete '$DataDir' because it lacks a .hcc-managed-data marker or known state files (or is root, USERPROFILE, or current directory)."
+        }
+      }
+    } elseif (Test-Path -LiteralPath $InstallDir) {
+      if (Test-SafeInstallPurgeTarget $InstallDir) {
+        Write-Log "Purging $InstallDir (including data)..."
+        Invoke-Step "Remove-Item -Recurse -Force $InstallDir" {
+          Remove-Item -LiteralPath $InstallDir -Recurse -Force
+        }
+      } else {
+        Write-Log "Warning: refusing to delete '$InstallDir' because it does not appear to be a managed Homelab Command Center directory (or is root, USERPROFILE, or current directory)."
+      }
     }
   } else {
     Write-Log "Data preserved in $DataDir. Pass -Purge to remove everything."
@@ -96,25 +202,40 @@ if ($UsingLocalCheckout -and -not $Update) {
   Invoke-Step "git clone --depth 1 $RepoUrl $InstallDir" { git clone --depth 1 $RepoUrl $InstallDir }
 }
 
-Invoke-Step "Create data directory $DataDir" {
+Invoke-Step "Create data directory $DataDir and restrict NTFS ACLs" {
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+  $markerFile = Join-Path $DataDir ".hcc-managed-data"
+  if (-not (Test-Path -LiteralPath $markerFile)) {
+    [System.IO.File]::WriteAllText($markerFile, "", $Utf8NoBom)
+  }
+  Protect-HccAcl -PathValue $DataDir -IsDirectory
 }
 
-if (-not (Test-Path $EnvFile)) {
+$trustProxyFlag = if ($NoServe) { "false" } else { "true" }
+if (-not (Test-Path -LiteralPath $EnvFile)) {
   Write-Log "Generating secure .env file..."
-  Invoke-Step "Write $EnvFile with random COMMAND_CENTER_SESSION_SECRET and COMMAND_CENTER_INGEST_TOKEN" {
+  Invoke-Step "Write $EnvFile (UTF-8 no BOM, restricted ACL) with HOSTNAME=127.0.0.1 and TRUST_PROXY=$trustProxyFlag" {
     $sessionSecret = node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
     $ingestToken = "hcc_" + (node -e "console.log(require('crypto').randomBytes(24).toString('hex'))")
     $demoFlag = if ($Demo) { "true" } else { "false" }
-    @"
-HOST=127.0.0.1
+    $envContent = @"
+HOSTNAME=127.0.0.1
+BIND_HOST=127.0.0.1
 PORT=$Port
 DATA_DIR=$DataDir
 DEMO_MODE=$demoFlag
+TRUST_PROXY=$trustProxyFlag
 COMMAND_CENTER_SESSION_SECRET=$sessionSecret
 COMMAND_CENTER_INGEST_TOKEN=$ingestToken
 TERMINAL_ENABLED=false
-"@ | Set-Content -Path $EnvFile -Encoding UTF8
+"@
+    [System.IO.File]::WriteAllText($EnvFile, $envContent, $Utf8NoBom)
+  }
+}
+
+Invoke-Step "Restrict NTFS ACLs on $EnvFile" {
+  if (Test-Path -LiteralPath $EnvFile) {
+    Protect-HccAcl -PathValue $EnvFile
   }
 }
 
@@ -133,19 +254,27 @@ Invoke-Step "npm ci & npm run build" {
 
 # Create runner script and Scheduled Task
 $RunScript = Join-Path $InstallDir "start-server.ps1"
-Invoke-Step "Write $RunScript and register Scheduled Task $TaskName" {
-  @"
-Get-Content '$EnvFile' | ForEach-Object {
-  if (`$_ -match '^([^#=]+)=(.*)$') {
+Invoke-Step "Write $RunScript (UTF-8 no BOM), stop existing server, and register Scheduled Task $TaskName" {
+  $standaloneDir = Join-Path $InstallDir ".next\standalone"
+  $serverJs = Join-Path $standaloneDir "server.js"
+  $escapedEnvFile = $EnvFile.Replace("'", "''")
+  $escapedStandaloneDir = $standaloneDir.Replace("'", "''")
+  $escapedServerJs = $serverJs.Replace("'", "''")
+  $runScriptContent = @"
+Get-Content -LiteralPath '$escapedEnvFile' -Encoding UTF8 | ForEach-Object {
+  `$line = `$_.TrimStart([char]0xFEFF)
+  if (`$line -match '^([^#=]+)=(.*)$') {
     [Environment]::SetEnvironmentVariable(`$matches[1].Trim(), `$matches[2].Trim(), 'Process')
   }
 }
 `$env:HOSTNAME = '127.0.0.1'
 `$env:PORT = '$Port'
-Set-Location '$InstallDir\.next\standalone'
-node '$InstallDir\.next\standalone\server.js'
-"@ | Set-Content -Path $RunScript -Encoding UTF8
+Set-Location -LiteralPath '$escapedStandaloneDir'
+node '$escapedServerJs'
+"@
+  [System.IO.File]::WriteAllText($RunScript, $runScriptContent, $Utf8NoBom)
 
+  Stop-ExistingServer
   $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -File `"$RunScript`""
   $trigger = New-ScheduledTaskTrigger -AtLogOn
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
