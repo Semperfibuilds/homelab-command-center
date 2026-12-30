@@ -20,6 +20,7 @@
   <a href="#architecture-overview">Architecture</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#tailscale-serve-setup">Tailscale Serve</a> •
+  <a href="#phone-setup">Phone Setup</a> •
   <a href="#ai-assisted-setup">AI Setup</a> •
   <a href="#connecting-bots-bot-ingest-v10">Bot Ingest API</a> •
   <a href="docs/README.md">Docs</a> •
@@ -223,6 +224,19 @@ Set `TRUST_PROXY=true` in `.env` when running behind Tailscale Serve so session 
 > **Keep Tailscale Funnel OFF.** Never expose this dashboard publicly with `tailscale funnel`. The optional 2FA diagnostic console permanently rejects `Tailscale-Funnel-Request` with HTTP `403`.
 
 ---
+
+## Phone Setup
+
+The server runs on your computer (Windows, macOS, Linux, or Raspberry Pi). Your phone or tablet connects to it privately over Tailscale and installs it as a web app, with no app store needed.
+
+1. Finish [Quick Start](#quick-start) and [Tailscale Serve Setup](#tailscale-serve-setup) on the host computer, and leave it running.
+2. Install the [Tailscale app](https://tailscale.com/download) on your phone and sign in to the same tailnet.
+3. Open `https://<host>.<tailnet>.ts.net` on your phone and sign in.
+4. Add it to your home screen:
+   - **iPhone / iPad (Safari):** tap **Share**, then **Add to Home Screen**.
+   - **Android (Chrome):** tap the **menu (⋮)**, then **Install app** (or **Add to Home screen**).
+
+For more detail, see the [full setup guide](docs/SETUP.md#4-platform--mobile-pwa-notes), the [manual setup walkthrough](docs/MANUAL-SETUP.md#install-as-a-phone-app-pwa), and [troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## AI-Assisted Setup
 
