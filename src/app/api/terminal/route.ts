@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import {
@@ -10,6 +13,8 @@ import {
   readCookie,
   sessionCookieOptions,
 } from "@/lib/auth";
+import { getRuntimeConfig } from "@/lib/config-store";
+import { detectTailscaleNetwork } from "@/lib/tailscale";
 import {
   appendTerminalAudit,
   enrollTotp,
@@ -27,14 +32,286 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const ALLOWLISTED_COMMANDS: Record<string, { bin: string; args: string[]; label: string }> = {
-  uptime: { bin: "uptime", args: [], label: "System uptime & load" },
-  hostname: { bin: "hostname", args: [], label: "Host name" },
-  uname: { bin: "uname", args: ["-a"], label: "Kernel & architecture" },
-  disk: { bin: "df", args: ["-h"], label: "Disk usage" },
-  memory: { bin: "free", args: ["-h"], label: "Memory usage" },
-  tailscale_status: { bin: "tailscale", args: ["status"], label: "Tailscale status" },
-  tailscale_serve: { bin: "tailscale", args: ["serve", "status"], label: "Tailscale Serve status" },
+const TAILSCALE_BIN_CANDIDATES = [
+  process.env.TAILSCALE_BIN || "",
+  "tailscale",
+  "/usr/bin/tailscale",
+  "/usr/local/bin/tailscale",
+  "/opt/homebrew/bin/tailscale",
+  "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+  "C:\\Program Files\\Tailscale\\tailscale.exe",
+  "C:\\Program Files (x86)\\Tailscale\\tailscale.exe",
+].filter(Boolean);
+
+const TAILSCALE_SOCK_PATHS = [
+  process.env.TAILSCALE_SOCK || "/run/tailscale/tailscaled.sock",
+  "/var/run/tailscale/tailscaled.sock",
+];
+
+function isExecutableAvailable(candidate: string): boolean {
+  if (!candidate) return false;
+  if (candidate.includes("/") || candidate.includes("\\")) {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return true;
+    } catch {
+      return fs.existsSync(candidate) && process.platform === "win32";
+    }
+  }
+  const envPath = process.env.PATH || "";
+  const dirs = envPath.split(path.delimiter).filter(Boolean);
+  const extensions =
+    process.platform === "win32"
+      ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";").filter(Boolean)
+      : [""];
+  for (const dir of dirs) {
+    for (const ext of extensions) {
+      const full = path.join(dir, `${candidate}${ext}`);
+      try {
+        fs.accessSync(full, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
+        return true;
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+  return false;
+}
+
+function resolveTailscaleBinary(): string | null {
+  for (const bin of TAILSCALE_BIN_CANDIDATES) {
+    if (isExecutableAvailable(bin)) {
+      return bin;
+    }
+  }
+  return null;
+}
+
+function hasTailscaleFallbackSource(): boolean {
+  if (TAILSCALE_SOCK_PATHS.some((sock) => fs.existsSync(sock))) return true;
+  if (process.env.TAILSCALE_API_KEY?.trim()) return true;
+  if (
+    process.env.TAILSCALE_OAUTH_CLIENT_ID?.trim() &&
+    process.env.TAILSCALE_OAUTH_CLIENT_SECRET?.trim()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function formatDuration(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(sec / 86_400);
+  const hours = Math.floor((sec % 86_400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const secs = sec % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0 || days > 0) parts.push(`${hours}h`);
+  parts.push(`${mins}m`, `${secs}s`);
+  return parts.join(" ");
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${Math.round(value)} ${units[unit]}` : `${value.toFixed(2)} ${units[unit]}`;
+}
+
+function runUptimeDiagnostic(): string {
+  const uptimeSec = os.uptime();
+  const [load1 = 0, load5 = 0, load15 = 0] = os.loadavg();
+  const loadText =
+    process.platform === "win32"
+      ? "n/a (Windows)"
+      : `${load1.toFixed(2)}, ${load5.toFixed(2)}, ${load15.toFixed(2)}`;
+  return [
+    `Host: ${os.hostname()}`,
+    `Uptime: ${formatDuration(uptimeSec)} (${Math.round(uptimeSec)}s)`,
+    `Load avg (1m, 5m, 15m): ${loadText}`,
+    `CPUs: ${os.cpus().length}`,
+  ].join("\n");
+}
+
+function runHostnameDiagnostic(): string {
+  return os.hostname();
+}
+
+function runUnameDiagnostic(): string {
+  const osType = typeof os.type === "function" ? os.type() : process.platform;
+  const osVersion = typeof os.version === "function" ? os.version() : "";
+  return [
+    `${osType} ${os.hostname()} ${os.release()} ${os.arch()}`,
+    `Platform: ${process.platform} (${os.platform()})`,
+    osVersion ? `Version: ${osVersion}` : null,
+    `Node: ${process.version}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function runMemoryDiagnostic(): string {
+  const total = os.totalmem();
+  const free = os.freemem();
+  const used = Math.max(0, total - free);
+  const usedPct = total > 0 ? ((used / total) * 100).toFixed(1) : "0.0";
+  return [
+    "Memory usage:",
+    `  Total: ${formatBytes(total)}`,
+    `  Used:  ${formatBytes(used)} (${usedPct}%)`,
+    `  Free:  ${formatBytes(free)}`,
+  ].join("\n");
+}
+
+function runDiskDiagnostic(): string {
+  const target = process.platform === "win32" ? "C:\\" : "/";
+  if (typeof fs.statfsSync === "function") {
+    try {
+      const stat = fs.statfsSync(target);
+      const total = stat.blocks * stat.bsize;
+      const free = stat.bfree * stat.bsize;
+      const avail = stat.bavail * stat.bsize;
+      const used = Math.max(0, total - free);
+      const pct = total > 0 ? ((used / total) * 100).toFixed(1) : "0.0";
+      return [
+        `Disk usage for ${target}:`,
+        `  Size:      ${formatBytes(total)}`,
+        `  Used:      ${formatBytes(used)} (${pct}%)`,
+        `  Available: ${formatBytes(avail)}`,
+      ].join("\n");
+    } catch (err) {
+      return `Unable to read filesystem stats for ${target}: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  return `Filesystem stats unavailable on Node ${process.version}.`;
+}
+
+async function runTailscaleStatusDiagnostic(): Promise<string> {
+  const bin = resolveTailscaleBinary();
+  if (bin) {
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, ["status"], {
+        timeout: 5000,
+        windowsHide: true,
+      });
+      if (stdout || stderr) {
+        return stdout || stderr;
+      }
+    } catch {
+      // Fall through to LocalAPI socket / API summary
+    }
+  }
+
+  const config = getRuntimeConfig();
+  const { detection, devices } = await detectTailscaleNetwork(
+    config.deviceLabels,
+    config.tailscaleTailnet,
+  );
+  if (!detection.connected) {
+    return [
+      `Tailscale CLI is not installed or unavailable on this host (${process.platform}/${process.arch}).`,
+      detection.detail,
+    ].join("\n");
+  }
+
+  const lines = [
+    `Tailscale status (via ${detection.method}; CLI unavailable):`,
+    `Tailnet: ${detection.tailnet || "-"}`,
+    `Self:    ${detection.selfHost}`,
+    `Devices: ${devices.length} (${devices.filter((d) => d.online).length} online)`,
+  ];
+  for (const dev of devices.slice(0, 32)) {
+    const state = dev.online ? "online" : "offline";
+    lines.push(
+      `  ${(dev.ip || "-").padEnd(15)} ${dev.hostname.padEnd(24)} ${dev.os.padEnd(8)} ${state} (${dev.connection})`,
+    );
+  }
+  return lines.join("\n");
+}
+
+async function runTailscaleServeDiagnostic(): Promise<string> {
+  const bin = resolveTailscaleBinary();
+  if (bin) {
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, ["serve", "status"], {
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return stdout || stderr || "No Tailscale Serve config active.";
+    } catch {
+      // Fall through to graceful message
+    }
+  }
+
+  const config = getRuntimeConfig();
+  const { detection } = await detectTailscaleNetwork(
+    config.deviceLabels,
+    config.tailscaleTailnet,
+  );
+  if (detection.serveActive || detection.serveUrl) {
+    return [
+      `Tailscale Serve status (CLI unavailable; detected via ${detection.method}):`,
+      `  Serve active: ${detection.serveActive ? "yes" : "no"}`,
+      `  Serve URL:    ${detection.serveUrl || "none"}`,
+      `  Funnel:       ${detection.funnelActive ? "active" : "off"}`,
+    ].join("\n");
+  }
+
+  return [
+    `Tailscale CLI is not installed or unavailable on this host (${process.platform}/${process.arch}).`,
+    "Detailed Tailscale Serve status requires the tailscale CLI binary on the host.",
+    detection.detail,
+  ].join("\n");
+}
+
+interface CommandSpec {
+  label: string;
+  available: () => boolean;
+  run: () => Promise<string> | string;
+}
+
+const ALLOWLISTED_COMMANDS: Record<string, CommandSpec> = {
+  uptime: {
+    label: "System uptime & load",
+    available: () => true,
+    run: runUptimeDiagnostic,
+  },
+  hostname: {
+    label: "Host name",
+    available: () => true,
+    run: runHostnameDiagnostic,
+  },
+  uname: {
+    label: "Kernel & architecture",
+    available: () => true,
+    run: runUnameDiagnostic,
+  },
+  disk: {
+    label: "Disk usage",
+    available: () => true,
+    run: runDiskDiagnostic,
+  },
+  memory: {
+    label: "Memory usage",
+    available: () => true,
+    run: runMemoryDiagnostic,
+  },
+  tailscale_status: {
+    label: "Tailscale status",
+    available: () => Boolean(resolveTailscaleBinary()) || hasTailscaleFallbackSource(),
+    run: runTailscaleStatusDiagnostic,
+  },
+  tailscale_serve: {
+    label: "Tailscale Serve status",
+    available: () => Boolean(resolveTailscaleBinary()),
+    run: runTailscaleServeDiagnostic,
+  },
 };
 
 function rejectFunnel(request: Request): NextResponse | null {
@@ -81,6 +358,7 @@ export async function GET(request: Request) {
       commands: Object.entries(ALLOWLISTED_COMMANDS).map(([id, c]) => ({
         id,
         label: c.label,
+        available: c.available(),
       })),
     },
     { headers: NO_STORE_HEADERS },
@@ -234,12 +512,9 @@ export async function POST(request: Request) {
     }
     appendTerminalAudit("exec", `Executed allowlisted diagnostic: ${cmdId}`);
     try {
-      const { stdout, stderr } = await execFileAsync(spec.bin, spec.args, {
-        timeout: 5000,
-        windowsHide: true,
-      });
+      const output = await spec.run();
       return NextResponse.json(
-        { ok: true, command: cmdId, output: (stdout || stderr || "(no output)").slice(0, 8000) },
+        { ok: true, command: cmdId, output: (output || "(no output)").slice(0, 8000) },
         { headers: NO_STORE_HEADERS },
       );
     } catch (err) {

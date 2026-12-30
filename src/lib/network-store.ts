@@ -24,14 +24,159 @@ import type {
   TelemetryPoint,
   TopologyLayout,
   TopologyPosition,
+  UptimeBucket,
+  UptimeDeviceTimeline,
 } from "./types";
 import { getWebPushStatus } from "./web-push";
+
+interface StoredUptimeBucket {
+  hourKey: string;
+  online: number;
+  total: number;
+}
 
 interface StoredNetworkAux {
   history: TelemetryPoint[];
   alerts: NetworkAlert[];
   mutedDevices: Record<string, string>;
   consecutiveFailures: Record<string, number>;
+  uptimeHistory?: Record<string, StoredUptimeBucket[]>;
+}
+
+const UPTIME_WINDOW_HOURS = 24;
+
+function defaultAux(): StoredNetworkAux {
+  return {
+    history: [],
+    alerts: [],
+    mutedDevices: {},
+    consecutiveFailures: {},
+    uptimeHistory: {},
+  };
+}
+
+function getHourStartMs(ms: number): number {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours());
+}
+
+function formatHourKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 13) + ":00Z";
+}
+
+function parseHourKeyMs(hourKey: string): number {
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:00Z$/.test(hourKey)
+    ? hourKey.replace(":00Z", ":00:00.000Z")
+    : hourKey;
+  return Date.parse(normalized);
+}
+
+function updateUptimeHistory(
+  existing: Record<string, StoredUptimeBucket[]> | undefined,
+  devices: HomelabDevice[],
+  nowMs: number,
+): Record<string, StoredUptimeBucket[]> {
+  const currentHourMs = getHourStartMs(nowMs);
+  const currentHourKey = formatHourKey(currentHourMs);
+  const cutoffMs = currentHourMs - (UPTIME_WINDOW_HOURS - 1) * 3600_000;
+  const next: Record<string, StoredUptimeBucket[]> = {};
+
+  if (existing && typeof existing === "object") {
+    for (const [deviceId, buckets] of Object.entries(existing)) {
+      if (!Array.isArray(buckets)) continue;
+      const valid = buckets
+        .filter((b) => {
+          if (!b || typeof b.hourKey !== "string") return false;
+          const ts = parseHourKeyMs(b.hourKey);
+          return (
+            Number.isFinite(ts) &&
+            ts >= cutoffMs &&
+            typeof b.online === "number" &&
+            Number.isFinite(b.online) &&
+            typeof b.total === "number" &&
+            Number.isFinite(b.total) &&
+            b.total > 0
+          );
+        })
+        .sort((a, b) => parseHourKeyMs(a.hourKey) - parseHourKeyMs(b.hourKey))
+        .slice(-UPTIME_WINDOW_HOURS);
+      if (valid.length > 0) {
+        next[deviceId] = valid.map((b) => ({
+          hourKey: b.hourKey,
+          online: b.online,
+          total: b.total,
+        }));
+      }
+    }
+  }
+
+  for (const dev of devices) {
+    const series = next[dev.id] ? [...next[dev.id]!] : [];
+    const existingIdx = series.findIndex((b) => b.hourKey === currentHourKey);
+    if (existingIdx !== -1) {
+      const bucket = series[existingIdx]!;
+      bucket.total += 1;
+      if (dev.online) bucket.online += 1;
+    } else {
+      series.push({
+        hourKey: currentHourKey,
+        online: dev.online ? 1 : 0,
+        total: 1,
+      });
+    }
+    next[dev.id] = series
+      .sort((a, b) => parseHourKeyMs(a.hourKey) - parseHourKeyMs(b.hourKey))
+      .slice(-UPTIME_WINDOW_HOURS);
+  }
+
+  return next;
+}
+
+function buildUptimeTimelines(
+  devices: HomelabDevice[],
+  uptimeHistory: Record<string, StoredUptimeBucket[]>,
+  nowMs: number,
+): UptimeDeviceTimeline[] {
+  const currentHourMs = getHourStartMs(nowMs);
+  return devices.slice(0, 8).map((dev) => {
+    const stored = uptimeHistory[dev.id] ?? [];
+    const byHour = new Map<string, StoredUptimeBucket>();
+    for (const entry of stored) {
+      byHour.set(entry.hourKey, entry);
+    }
+
+    const buckets: UptimeBucket[] = [];
+    let onlineSum = 0;
+    let totalSum = 0;
+    for (let h = UPTIME_WINDOW_HOURS - 1; h >= 0; h -= 1) {
+      const hour = formatHourKey(currentHourMs - h * 3600_000);
+      const entry = byHour.get(hour);
+      if (entry && entry.total > 0) {
+        onlineSum += entry.online;
+        totalSum += entry.total;
+        buckets.push({
+          hour,
+          online: entry.online,
+          total: entry.total,
+          gap: false,
+        });
+      } else {
+        buckets.push({
+          hour,
+          online: 0,
+          total: 0,
+          gap: true,
+        });
+      }
+    }
+
+    return {
+      deviceId: dev.id,
+      deviceName: dev.name,
+      uptimePct: totalSum > 0 ? Math.round((onlineSum / totalSum) * 1000) / 10 : 100,
+      buckets,
+    };
+  });
 }
 
 function topologyPath(): string {
@@ -124,12 +269,7 @@ export function saveTopologyLayout(
 
 export function acknowledgeNetworkAlert(alertId: string): boolean {
   return withFileLockSync(auxPath(), () => {
-    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
-      history: [],
-      alerts: [],
-      mutedDevices: {},
-      consecutiveFailures: {},
-    });
+    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), defaultAux());
     let found = false;
     for (const a of aux.alerts) {
       if (a.id === alertId) {
@@ -146,12 +286,7 @@ export function acknowledgeNetworkAlert(alertId: string): boolean {
 
 export function muteDeviceAlerts(deviceId: string, minutes: number): string {
   return withFileLockSync(auxPath(), () => {
-    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
-      history: [],
-      alerts: [],
-      mutedDevices: {},
-      consecutiveFailures: {},
-    });
+    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), defaultAux());
     const until = new Date(Date.now() + Math.max(5, Math.min(1440, minutes)) * 60_000).toISOString();
     aux.mutedDevices[deviceId] = until;
     atomicWriteJson(auxPath(), aux, { backup: true });
@@ -238,14 +373,11 @@ export async function getNetworkState(): Promise<NetworkState> {
     });
   }
 
-  const nowIso = new Date().toISOString();
-  const { history, alerts } = await withFileLock(auxPath(), () => {
-    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
-      history: [],
-      alerts: [],
-      mutedDevices: {},
-      consecutiveFailures: {},
-    });
+  const now = new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const { history, alerts, uptimeHistory } = await withFileLock(auxPath(), () => {
+    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), defaultAux());
     aux.history.push({
       ts: nowIso,
       cpuPct: host.cpuPct,
@@ -253,6 +385,7 @@ export async function getNetworkState(): Promise<NetworkState> {
       diskPct: host.diskPct,
     });
     aux.history = aux.history.slice(-120);
+    aux.uptimeHistory = updateUptimeHistory(aux.uptimeHistory, devices, nowMs);
 
     // Consecutive-failure alert gating (2 consecutive offline samples before alerting)
     // Preserve acknowledged state and original timestamp across polls while the condition stays active.
@@ -325,7 +458,11 @@ export async function getNetworkState(): Promise<NetworkState> {
       });
     }
 
-    return { history: aux.history, alerts: nextAlerts };
+    return {
+      history: aux.history,
+      alerts: nextAlerts,
+      uptimeHistory: aux.uptimeHistory,
+    };
   });
 
   // Default circular layout for newly discovered devices
@@ -357,19 +494,7 @@ export async function getNetworkState(): Promise<NetworkState> {
     speedTests: speed.history,
     speedTestRunning: speed.running,
     speedTestCooldownSec: speed.cooldownSec,
-    uptime: devices.slice(0, 8).map((d) => ({
-      deviceId: d.id,
-      deviceName: d.name,
-      uptimePct: d.online ? 100 : 0,
-      buckets: [
-        {
-          hour: nowIso.slice(0, 13) + ":00Z",
-          online: d.online ? 1 : 0,
-          total: 1,
-          gap: false,
-        },
-      ],
-    })),
+    uptime: buildUptimeTimelines(devices, uptimeHistory, nowMs),
     alerts,
     topology: layout,
     push,

@@ -114,7 +114,15 @@ function normalizePeer(
           ? "relay"
           : "direct";
 
-  const customLabel = deviceLabels[hostname.toLowerCase()] || deviceLabels[id];
+  const dnsClean = peer.DNSName ? peer.DNSName.replace(/\.$/, "") : "";
+  const dnsLower = dnsClean.toLowerCase();
+  const rawId = peer.ID?.trim() || "";
+  const customLabel =
+    deviceLabels[hostname.toLowerCase()] ||
+    deviceLabels[id] ||
+    (rawId ? deviceLabels[rawId] || deviceLabels[rawId.toLowerCase()] : undefined) ||
+    (ipv4 ? deviceLabels[ipv4] || deviceLabels[ipv4.toLowerCase()] : undefined) ||
+    (dnsLower ? deviceLabels[dnsLower] : undefined);
 
   return {
     id,
@@ -123,7 +131,7 @@ function normalizePeer(
     subtitle: customLabel || `${osName} · ${connection === "relay" ? `DERP (${peer.Relay})` : connection}`,
     ip: ipv4,
     ipv6,
-    dnsName: peer.DNSName ? peer.DNSName.replace(/\.$/, "") : undefined,
+    dnsName: dnsClean || undefined,
     os: osName,
     kind,
     group,
@@ -232,7 +240,69 @@ async function queryTailscaleCli(): Promise<{
   return { status: null, serveActive: false, serveUrl: null, funnelActive: false };
 }
 
-async function queryTailscaleApi(tailnetOverride: string): Promise<{
+function normalizeHostToken(value: string | undefined): string {
+  return (value || "").replace(/\.$/, "").trim().toLowerCase();
+}
+
+function getLocalInterfaceIps(): Set<string> {
+  const ips = new Set<string>();
+  try {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets)) {
+      for (const entry of entries ?? []) {
+        if (!entry.internal && entry.address) {
+          ips.add(entry.address.trim().toLowerCase());
+        }
+      }
+    }
+  } catch {
+    // Ignore interface enumeration failures
+  }
+  return ips;
+}
+
+function findSelfApiDeviceIndex(
+  devices: { hostname?: string; name?: string; addresses?: string[] }[],
+  localHostname = os.hostname(),
+  localIps = getLocalInterfaceIps(),
+): number {
+  const localLower = normalizeHostToken(localHostname);
+  const localShort = localLower.split(".")[0] || "";
+
+  if (localLower) {
+    const exactIdx = devices.findIndex((d) => {
+      const hostLower = normalizeHostToken(d.hostname);
+      const dnsLower = normalizeHostToken(d.name);
+      return (hostLower && hostLower === localLower) || (dnsLower && dnsLower === localLower);
+    });
+    if (exactIdx !== -1) return exactIdx;
+  }
+
+  if (localIps.size > 0) {
+    const ipIdx = devices.findIndex(
+      (d) =>
+        Array.isArray(d.addresses) &&
+        d.addresses.some((addr) => addr && localIps.has(addr.trim().toLowerCase())),
+    );
+    if (ipIdx !== -1) return ipIdx;
+  }
+
+  if (localShort && localShort !== "localhost") {
+    const shortIdx = devices.findIndex((d) => {
+      const hostLower = normalizeHostToken(d.hostname);
+      const dnsShort = normalizeHostToken(d.name).split(".")[0] || "";
+      return hostLower === localShort || dnsShort === localShort;
+    });
+    if (shortIdx !== -1) return shortIdx;
+  }
+
+  return -1;
+}
+
+export async function queryTailscaleApi(
+  tailnetOverride: string,
+  deviceLabels: Record<string, string> = {},
+): Promise<{
   method: "api" | "oauth";
   tailnet: string;
   devices: HomelabDevice[];
@@ -280,6 +350,7 @@ async function queryTailscaleApi(tailnetOverride: string): Promise<{
     if (!res.ok) return null;
     const json = (await res.json()) as {
       devices?: {
+        id?: string;
         hostname?: string;
         name?: string;
         os?: string;
@@ -289,12 +360,15 @@ async function queryTailscaleApi(tailnetOverride: string): Promise<{
         tags?: string[];
       }[];
     };
+    const rawDevices = json.devices ?? [];
+    const selfIndex = findSelfApiDeviceIndex(rawDevices);
     const nowMs = Date.now();
-    const devices = (json.devices ?? []).map((d) => {
+    const devices = rawDevices.map((d, idx) => {
       const lastMs = d.lastSeen ? Date.parse(d.lastSeen) : 0;
       const online = Number.isFinite(lastMs) && nowMs - lastMs < 5 * 60_000;
       return normalizePeer(
         {
+          ID: d.id,
           HostName: d.hostname || d.name?.split(".")[0],
           DNSName: d.name,
           OS: d.os,
@@ -304,10 +378,14 @@ async function queryTailscaleApi(tailnetOverride: string): Promise<{
           KeyExpiry: d.expires,
           Tags: d.tags,
         },
-        false,
-        {},
+        idx === selfIndex,
+        deviceLabels,
       );
     });
+    if (selfIndex > 0) {
+      const [selfDev] = devices.splice(selfIndex, 1);
+      if (selfDev) devices.unshift(selfDev);
+    }
     return { method, tailnet, devices };
   } catch {
     return null;
@@ -374,14 +452,15 @@ export async function detectTailscaleNetwork(
   }
 
   // 3. Try optional Tailscale API key or OAuth client
-  const api = await queryTailscaleApi(tailnetOverride);
+  const api = await queryTailscaleApi(tailnetOverride, deviceLabels);
   if (api) {
+    const selfDevice = api.devices.find((d) => d.isSelf);
     return {
       detection: {
         connected: true,
         method: api.method,
         tailnet: api.tailnet,
-        selfHost: os.hostname(),
+        selfHost: selfDevice?.hostname || os.hostname(),
         serveActive: false,
         serveUrl: null,
         funnelActive: false,
