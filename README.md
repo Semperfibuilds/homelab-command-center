@@ -219,9 +219,9 @@ tailscale serve --bg 3847
 tailscale serve status   # Confirm "(tailnet only)" — keep Funnel OFF
 ```
 
-Set `TRUST_PROXY=true` in `.env` when running behind Tailscale Serve so session cookies detect HTTPS via `X-Forwarded-Proto`.
+`TRUST_PROXY=true` is required behind Tailscale Serve / reverse proxies so session cookies, CSRF checks, rate limiting, and `TERMINAL_OWNER_LOGIN` honor proxy forwarding headers. Native installers (`install.sh` / `install.ps1`) set `TRUST_PROXY=true` automatically unless `--no-serve` / `-NoServe` is passed; Docker users behind Tailscale Serve should set `TRUST_PROXY=true` in `.env`.
 
-> **Keep Tailscale Funnel OFF.** Never expose this dashboard publicly with `tailscale funnel`. The optional 2FA diagnostic console permanently rejects `Tailscale-Funnel-Request` with HTTP `403`.
+> **Keep Tailscale Funnel OFF.** Never expose this dashboard publicly with `tailscale funnel`. Requests carrying `Tailscale-Funnel-Request` are blocked globally with HTTP `403` via `src/proxy.ts` and auth helpers.
 
 ---
 
@@ -284,8 +284,8 @@ See **[docs/BOT-INTEGRATION.md](docs/BOT-INTEGRATION.md)**, **[docs/bot-ingest-s
 ## Platform, Security & Configuration Summary
 
 - **Platforms & PWA:** Runs on **Linux / Raspberry Pi**, **macOS**, **Windows**, and **Docker**; installs cleanly as a PWA on **iPhone**, **iPad**, and **Android** over Tailscale Serve HTTPS. See **[docs/SETUP.md](docs/SETUP.md)** and **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
-- **Security Model:** Mandatory first-run passphrase (`>= 12` chars, `scrypt`), HMAC-SHA256 `HttpOnly` session cookies, same-origin CSRF checks, fail-closed SSRF protection (`src/lib/ssrf.ts`), opt-in allowlisted 2FA TOTP diagnostic console with persistent disk lockout & Funnel `403` block, and zero external runtime CDNs. See **[docs/SECURITY.md](docs/SECURITY.md)** and **[SECURITY.md](SECURITY.md)**.
-- **Configuration:** Key environment variables include `BIND_HOST`, `PORT`, `DATA_DIR`, `DEMO_MODE`, `TRUST_PROXY`, `COMMAND_CENTER_PASSPHRASE`, `COMMAND_CENTER_SESSION_SECRET`, `COMMAND_CENTER_INGEST_TOKEN`, `TAILSCALE_SOCK`, `TAILSCALE_BIN`, `TAILSCALE_TAILNET`, `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_CLIENT_SECRET`, `TAILSCALE_API_KEY`, `OLLAMA_URL`, and `TERMINAL_ENABLED`. Complete table with defaults & aliases: **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+- **Security Model:** Mandatory first-run passphrase (`>= 12` chars, `scrypt`), HMAC-SHA256 `HttpOnly` session cookies (revoked server-side on logout along with terminal sessions), same-origin CSRF checks, global `Tailscale-Funnel-Request` `403` block (`src/proxy.ts`), fail-closed SSRF protection (`src/lib/ssrf.ts`), opt-in allowlisted 2FA TOTP diagnostic console (`TERMINAL_ENABLED`, `TERMINAL_OWNER_LOGIN`, persistent disk lockout), and zero external runtime CDNs. See **[docs/SECURITY.md](docs/SECURITY.md)** and **[SECURITY.md](SECURITY.md)**.
+- **Configuration:** Key environment variables include `BIND_HOST`, `HOSTNAME`, `PORT`, `DATA_DIR`, `DEMO_MODE`, `TRUST_PROXY`, `COMMAND_CENTER_PASSPHRASE`, `COMMAND_CENTER_SESSION_SECRET`, `COMMAND_CENTER_INGEST_TOKEN`, `TAILSCALE_SOCK`, `TAILSCALE_BIN`, `TAILSCALE_TAILNET`, `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_CLIENT_SECRET`, `TAILSCALE_API_KEY`, `OLLAMA_URL`, `TERMINAL_ENABLED`, and `TERMINAL_OWNER_LOGIN`. Complete table with defaults & aliases: **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 - **Privacy Scan & Verification:** Run `npm run privacy:scan`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` before committing or sharing forks.
 - **Troubleshooting & FAQ:** Quick answers for Tailscale Docker socket/OAuth, proxy cookies, WebGL quality, passphrase reset, TOTP lockouts, and provider support: **[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** & **[docs/FAQ.md](docs/FAQ.md)**.
 

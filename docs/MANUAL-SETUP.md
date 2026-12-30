@@ -67,7 +67,7 @@ cd homelab-command-center
 docker compose up -d --build
 ```
 
-The compose file binds strictly to `127.0.0.1:3847` and persists all configuration, auth hashes, topology layouts, and bot snapshots in the `hcc-data` Docker volume.
+The compose file binds strictly to `127.0.0.1:3847` (with `HOSTNAME=0.0.0.0` inside the container) and persists all configuration, auth hashes, topology layouts, and bot snapshots in the `hcc-data` Docker volume. When exposing via Tailscale Serve, set `TRUST_PROXY=true` in `.env` and restart with `docker compose up -d`.
 
 ### Tailscale inside Docker
 
@@ -93,7 +93,9 @@ Verify that **Funnel is OFF** (tailnet-only access):
 tailscale serve status
 ```
 
-> **Security Warning:** Never run `tailscale funnel` for this dashboard. The built-in 2FA host console and security checks actively reject Funnel-proxied traffic.
+> **Reverse proxy requirement:** `TRUST_PROXY=true` is required behind Tailscale Serve / reverse proxies (`install.sh` and `install.ps1` set it automatically unless `--no-serve` / `-NoServe` is passed; Docker users should set `TRUST_PROXY=true` in `.env`).
+>
+> **Security Warning:** Never run `tailscale funnel` for this dashboard. Requests carrying `Tailscale-Funnel-Request` are blocked globally with HTTP `403` via `src/proxy.ts` and auth helpers.
 
 ### Install as a Phone App (PWA)
 

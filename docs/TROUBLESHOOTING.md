@@ -22,7 +22,7 @@ Common setup, Tailscale, authentication, Bot Ingest, and rendering issues — wi
 
 ## 3. Login Cookie Does Not Stick Behind Tailscale Serve / Reverse Proxy
 - **Cause:** Next.js sets `Secure` on cookies in production only when the request is recognized as HTTPS. Behind a TLS-terminating proxy (`tailscale serve`), the local hop to `127.0.0.1:3847` is HTTP.
-- **Fix:** Set `TRUST_PROXY=true` in `.env` and restart the server so `src/lib/auth.ts` honors `X-Forwarded-Proto: https`. Also confirm your browser URL matches the host served by Tailscale Serve (same-origin CSRF checks compare `Origin` against `Host`).
+- **Fix:** Set `TRUST_PROXY=true` in `.env` and restart the server (required behind Tailscale Serve / reverse proxies; `install.sh` and `install.ps1` set it automatically unless `--no-serve` / `-NoServe` is passed, while Docker users must set it manually in `.env`). With `TRUST_PROXY=true`, `src/lib/auth.ts` honors the rightmost `X-Forwarded-Proto` and `X-Forwarded-Host` values. Also confirm your browser URL matches the host served by Tailscale Serve (same-origin CSRF checks compare `Origin`, or `Referer` if `Origin` is absent, against the expected scheme and host).
 
 ---
 
@@ -39,9 +39,9 @@ Common setup, Tailscale, authentication, Bot Ingest, and rendering issues — wi
 
 ---
 
-## 6. Webhook URL or Web Push Endpoint Rejected (`400`)
-- **Cause:** `src/lib/ssrf.ts` blocks non-HTTPS URLs, raw private/loopback/CGNAT/link-local IPs, `.local`, `.internal`, and `.ts.net` hostnames, and restricts Web Push endpoints to known browser push hosts (FCM, Mozilla, Apple, WNS).
-- **Fix:** Use a public HTTPS webhook endpoint (such as Slack, Discord, or an external HTTPS relay) or standard browser Web Push subscriptions over Tailscale Serve HTTPS.
+## 6. Webhook URL, Ollama URL, or Web Push Endpoint Rejected (`400`)
+- **Cause:** `src/lib/ssrf.ts` (`validateOutboundUrl`) blocks non-HTTPS URLs, non-443 ports, URL credentials, raw private/loopback/CGNAT/link-local/special IPs, `.local`, `.internal`, `.localhost`, `.ts.net`, `.home.arpa`, and `.lan` hostnames, and restricts Web Push endpoints to known browser push hosts (FCM, Mozilla, Apple, WNS). For `ollamaUrl`, `validateOllamaUrl` only allows `auto`, `off`, localhost/loopback `:11434`, Tailscale CGNAT/ULA IP `:11434`, or `*.ts.net` (HTTP `:11434`, HTTPS `:443` or `:11434`) targets, with redirects disabled.
+- **Fix:** Use a public HTTPS webhook endpoint (such as Slack, Discord, or an external HTTPS relay), standard browser Web Push subscriptions over Tailscale Serve HTTPS, or an allowed localhost/Tailscale Ollama URL.
 
 ---
 
@@ -55,8 +55,10 @@ Common setup, Tailscale, authentication, Bot Ingest, and rendering issues — wi
 ---
 
 ## 8. 2FA Diagnostic Console Locked Out or Returns `403`
-- **`403` mentioning Funnel:** The diagnostic console permanently blocks requests carrying `Tailscale-Funnel-Request`. Disable Funnel (`tailscale funnel off`) and use private `tailscale serve --bg 3847` only.
-- **`403` mentioning `TERMINAL_ENABLED`:** The console is disabled by default; set `TERMINAL_ENABLED=true` in `.env` and restart.
+- **`403` mentioning Funnel:** Requests carrying `Tailscale-Funnel-Request` are blocked globally across all routes via `src/proxy.ts` and auth helpers. Disable Funnel (`tailscale funnel off`) and use private `tailscale serve --bg 3847` only.
+- **`403` mentioning `TERMINAL_ENABLED`:** The console is disabled by default — when `TERMINAL_ENABLED=false`, **all** `POST /api/terminal` actions return HTTP `403`. Set `TERMINAL_ENABLED=true` in `.env` and restart.
+- **`403` mentioning `TERMINAL_OWNER_LOGIN`:** When `TERMINAL_OWNER_LOGIN` is set and `TRUST_PROXY=true`, `/api/terminal` requires a matching `Tailscale-User-Login` header from Tailscale Serve. Confirm you are signed in to the matching Tailscale account and accessing via Tailscale Serve.
+- **`403` on re-enrollment:** Rotating an already-enrolled TOTP secret requires a fresh valid 6-digit authenticator `code` (an existing terminal session cookie alone is not sufficient).
 - **`429` TOTP Lockout:** After 5 failed 6-digit codes, lockout persists on disk (`DATA_DIR/terminal-2fa.json`) for 15 minutes (escalating up to 60 minutes) even across restarts. Wait for the cooldown window, or if you have host shell access and lost your authenticator device, stop the server and remove `DATA_DIR/terminal-2fa.json` to re-enroll.
 - **Kill switch active:** Use `action: "resume"` in the Console UI with a valid 6-digit TOTP code (or remove `DATA_DIR/terminal.disabled` on the host if locked out).
 

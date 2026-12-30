@@ -106,9 +106,9 @@ Homelab Command Center binds to `127.0.0.1:3847` by default so it is never expos
    tailscale serve status
    ```
    You should see `https://<host>.<tailnet>.ts.net (tailnet only)` proxying to `http://127.0.0.1:3847`.
-5. **(Optional) When terminating TLS via Serve or another reverse proxy:** Set `TRUST_PROXY=true` in `.env` so session cookies honor `X-Forwarded-Proto: https`.
+5. **Required behind Tailscale Serve or another reverse proxy:** Set `TRUST_PROXY=true` in `.env` so session cookies, CSRF checks, rate limiting, and `TERMINAL_OWNER_LOGIN` honor proxy forwarding headers. (`install.sh` and `install.ps1` set `TRUST_PROXY=true` automatically unless `--no-serve` / `-NoServe` is passed; Docker users should set `TRUST_PROXY=true` in `.env` and restart.)
 
-> **Never enable `tailscale funnel` for this dashboard.** Public Funnel exposure is unnecessary for private homelab monitoring, and the optional 2FA diagnostic console explicitly rejects any `Tailscale-Funnel-Request` header with HTTP `403`.
+> **Never enable `tailscale funnel` for this dashboard.** Public Funnel exposure is unnecessary for private homelab monitoring, and requests carrying `Tailscale-Funnel-Request` are blocked globally with HTTP `403` via `src/proxy.ts` and auth helpers.
 
 ---
 

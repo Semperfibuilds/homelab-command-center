@@ -1,6 +1,6 @@
 # API Reference
 
-All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control: no-store`.
+All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control: private, no-store`. Requests carrying `Tailscale-Funnel-Request` are blocked globally with HTTP `403` via `src/proxy.ts` and auth helpers.
 
 ## Authentication & CSRF Rules
 
@@ -8,9 +8,9 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
 | --- | --- | --- |
 | **Public** | `GET /api/health`, `GET /api/auth/status`, `POST /api/auth/bootstrap`, `POST /api/auth/login` | None |
 | **Session Cookie** | All other dashboard read/write endpoints | `HttpOnly`, `SameSite=Lax` HMAC-SHA256 cookie (`hcc_session`) |
-| **Same-Origin Check** | All cookie-authenticated `POST` / `DELETE` routes (and auth `POST` routes) | Request `Origin` / `Referer` must match `Host` (otherwise HTTP `403`) |
+| **Same-Origin Check** | All cookie-authenticated `POST` / `DELETE` routes (and auth `POST` routes) | Checks `Sec-Fetch-Site` (denies `cross-site`), then verifies `Origin` (or `Referer` if `Origin` is absent) matches expected scheme and host (rightmost `X-Forwarded-Host` when `TRUST_PROXY=true`, else `Host`); otherwise HTTP `403` |
 | **Bearer Token** | `POST /api/bots/ingest` | `Authorization: Bearer <COMMAND_CENTER_INGEST_TOKEN>` |
-| **Terminal 2FA Cookie** | `POST /api/terminal` (`action: "exec"`) | `hcc_term_sess` cookie issued after RFC 6238 TOTP verification (8h TTL) |
+| **Terminal 2FA Cookie** | `POST /api/terminal` (`action: "exec"`) | `hcc_term_sess` cookie issued after RFC 6238 TOTP verification (8h TTL; requires `TERMINAL_ENABLED=true`) |
 
 ---
 
@@ -49,9 +49,9 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
 - **Errors:** `400` (invalid JSON), `401` (invalid passphrase), `403` (cross-origin), `429` (too many login attempts; includes `Retry-After` header), `503` (passphrase not bootstrapped yet).
 
 ### `POST /api/auth/logout`
-- **Auth:** Same-origin required
-- **Response (`200`):** `{ "ok": true }` + clears `hcc_session` cookie (`maxAge: 0`).
-- **Errors:** `403` (cross-origin).
+- **Auth:** Same-origin required; blocks `Tailscale-Funnel-Request` with HTTP `403`.
+- **Response (`200`):** `{ "ok": true }`; revokes both dashboard (`hcc_session`) and terminal (`hcc_term_sess`) sessions server-side and clears both cookies (`maxAge: 0`).
+- **Errors:** `403` (cross-origin or Funnel blocked).
 
 ---
 
@@ -59,7 +59,7 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
 
 ### `GET /api/network/state`
 - **Auth:** Session cookie
-- **Response (`200`):** Complete `NetworkState` object (`source: "demo" | "live"`, `devices[]`, `hostStats`, `ollama`, `topologyLayout`, `alerts[]`, `history[]`, `speedtest`, `webPush`, `tailscale`).
+- **Response (`200`):** Complete `NetworkState` object (`source: "demo" | "live"`, `generatedAt`, `tailscale`, `host`, `devices[]`, `history[]`, `ollama`, `speedTests[]`, `speedTestRunning`, `speedTestCooldownSec`, `uptime[]`, `alerts[]`, `topology`, `push`).
 - **Errors:** `401` (unauthenticated).
 
 ### `POST /api/network/ping`
@@ -104,7 +104,7 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
     }
   }
   ```
-- **Errors:** `400` (invalid JSON or missing `positions` object), `401`, `403`, `409` (stale `expectedRevision`).
+- **Errors:** `400` (invalid JSON or missing `positions` object), `401`, `403`, `409` (stale `expectedRevision`; response includes current `layout`).
 
 ### `POST /api/network/alerts`
 - **Auth:** Session cookie + same-origin
@@ -171,7 +171,7 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
 
 ### `GET /api/bots/state`
 - **Auth:** Session cookie
-- **Response (`200`):** Current bot fleet state (`source: "demo" | "live"`, `syncedAt`, `state` containing `bots[]`, `divisions[]`, `needsYou[]`, `mailbox[]`, `activeComms[]`, `summary`).
+- **Response (`200`):** Current bot fleet state (`source: "demo" | "live"`, `syncedAt`, `hasLiveIngest`, `state` containing `fleetSummary`, `divisions[]`, `bots[]`, `needsYou[]`, `mailbox[]`, `mailboxTotal`, `activeComms[]`).
 - **Errors:** `401`.
 
 ### `POST /api/bots/ingest`
@@ -216,13 +216,12 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
 ## Setup & Configuration
 
 ### `GET /api/setup`
-- **Auth:** Session cookie
-- **Query Params:** `?revealToken=1` (optional; includes full `auth.ingestToken` in addition to masked `auth.ingestTokenPreview`).
+- **Auth:** Session cookie (does **not** accept `?revealToken=1`; use `POST /api/setup` with `{ "action": "reveal_ingest_token" }` to retrieve the full token)
 - **Response (`200`):**
   ```json
   {
     "config": { "demoMode": true, "ollamaUrl": "auto", "...": "..." },
-    "tailscale": { "available": false, "method": "none" },
+    "tailscale": { "connected": false, "method": "none", "...": "..." },
     "auth": {
       "passphraseSource": "file",
       "ingestTokenSource": "file",
@@ -231,10 +230,15 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
     "bots": { "hasLiveIngest": false, "lastSyncedAt": null, "botCount": 0 }
   }
   ```
-- **Errors:** `401`.
+- **Errors:** `401`, `403` (Funnel blocked).
 
 ### `POST /api/setup`
 - **Auth:** Session cookie + same-origin
+- **Request Body (reveal ingest token):**
+  ```json
+  { "action": "reveal_ingest_token" }
+  ```
+  Returns `{ "ok": true, "ingestToken": "..." }`.
 - **Request Body (rotate ingest token):**
   ```json
   { "action": "rotateIngestToken" }
@@ -252,26 +256,26 @@ All HTTP endpoints live under `src/app/api/` and return JSON with `Cache-Control
     "webhookUrl": "https://hooks.example.com/homelab"
   }
   ```
-  `webhookUrl` (when non-empty) is validated with `validateOutboundUrl` (`src/lib/ssrf.ts`).
-- **Response (`200`):** `{ "ok": true, "config": { ... } }` or `{ "ok": true, "ingestToken": "...", "ingestTokenPreview": "..." }`.
-- **Errors:** `400` (invalid JSON or webhook URL rejected by SSRF guard), `401`, `403`.
+  `ollamaUrl` is validated with `validateOllamaUrl` (`src/lib/ssrf.ts`): only `auto`, `off`, localhost/loopback `:11434`, Tailscale CGNAT/ULA IP `:11434`, or `*.ts.net` (HTTP `:11434`, HTTPS `:443` or `:11434`) targets are allowed, with redirects disabled. `webhookUrl` (when non-empty) is validated with `validateOutboundUrl` (`src/lib/ssrf.ts`).
+- **Response (`200`):** `{ "ok": true, "config": { ... } }`, `{ "ok": true, "ingestToken": "..." }`, or `{ "ok": true, "ingestToken": "...", "ingestTokenPreview": "..." }`.
+- **Errors:** `400` (invalid JSON, `ollamaUrl` rejected, or `webhookUrl` rejected by SSRF guard), `401`, `403` (cross-origin or Funnel blocked).
 
 ---
 
 ## Optional 2FA Host Diagnostic Console
 
 ### `GET /api/terminal`
-- **Auth:** Session cookie; rejects `Tailscale-Funnel-Request` with HTTP `403`.
-- **Response (`200`):** Terminal feature status (`enabled`, `enrolled`, `unlocked`, `killed`, `lockedUntilMs`, recent audit summary) plus the 7 allowlisted diagnostic commands (`uptime`, `hostname`, `uname`, `disk`, `memory`, `tailscale_status`, `tailscale_serve`).
-- **Errors:** `401`, `403` (Funnel blocked).
+- **Auth:** Session cookie; rejects `Tailscale-Funnel-Request` with HTTP `403`. When `TERMINAL_OWNER_LOGIN` is set and `TRUST_PROXY=true`, `Tailscale-User-Login` must match (otherwise HTTP `403`).
+- **Response (`200`):** Terminal feature status (`enabled`, `enrolled`, `unlocked`, `killed`, `lockedUntilMs`, `failures`, `audit`) plus the 7 allowlisted diagnostic commands (`uptime`, `hostname`, `uname`, `disk`, `memory`, `tailscale_status`, `tailscale_serve`).
+- **Errors:** `401`, `403` (Funnel blocked or `TERMINAL_OWNER_LOGIN` mismatch).
 
 ### `POST /api/terminal`
-- **Auth:** Session cookie + same-origin; rejects `Tailscale-Funnel-Request` with HTTP `403`.
+- **Auth:** Session cookie + same-origin; rejects `Tailscale-Funnel-Request` with HTTP `403`. When `TERMINAL_OWNER_LOGIN` is set and `TRUST_PROXY=true`, `Tailscale-User-Login` must match (otherwise HTTP `403`). Requires `TERMINAL_ENABLED=true` — when disabled (`false`), **all** `POST /api/terminal` actions return HTTP `403`.
 - **Supported `action` values:**
-  - `enroll` — Enrolls RFC 6238 TOTP (`{ "action": "enroll", "account": "operator@example.ts.net" }`). If already enrolled, requires an unlocked session or current valid 6-digit `code`.
+  - `enroll` — Enrolls RFC 6238 TOTP (`{ "action": "enroll", "account": "operator@example.ts.net" }`). If already enrolled, requires a fresh valid 6-digit `code` (an existing terminal session cookie alone is not sufficient) and revokes all existing terminal sessions.
   - `unlock` — Verifies 6-digit TOTP (`{ "action": "unlock", "code": "123456" }`) and sets `hcc_term_sess` cookie (8h TTL).
   - `lock` — Revokes and clears `hcc_term_sess`.
-  - `kill` — Activates emergency kill switch (`DATA_DIR/terminal.disabled`) and clears `hcc_term_sess`.
+  - `kill` — Activates emergency kill switch (`DATA_DIR/terminal.disabled`), revokes all terminal sessions, and clears `hcc_term_sess`.
   - `resume` — Clears kill switch after fresh TOTP verification (`{ "action": "resume", "code": "123456" }`).
-  - `exec` — Runs one allowlisted diagnostic command (`{ "action": "exec", "command": "uptime" }`). Requires `TERMINAL_ENABLED=true` and an active `hcc_term_sess` cookie.
-- **Errors:** `400` (invalid JSON, unsupported action, or non-allowlisted command), `401` (unauthenticated, invalid TOTP code, or locked terminal), `403` (cross-origin, Funnel header present, `TERMINAL_ENABLED` disabled, kill switch active, or re-enrollment without verification), `429` (TOTP lockout active; includes `lockedUntilMs`).
+  - `exec` — Runs one allowlisted diagnostic command (`{ "action": "exec", "command": "uptime" }`). Requires an active `hcc_term_sess` cookie.
+- **Errors:** `400` (invalid JSON, unsupported action, or non-allowlisted command), `401` (unauthenticated, invalid TOTP code, or locked terminal), `403` (cross-origin, Funnel header present, `TERMINAL_OWNER_LOGIN` mismatch, `TERMINAL_ENABLED` disabled, kill switch active, or re-enrollment without a valid 6-digit `code`), `429` (TOTP lockout active; includes `lockedUntilMs`).

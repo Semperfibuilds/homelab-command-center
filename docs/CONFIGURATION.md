@@ -10,11 +10,12 @@ All variables below have been cross-checked against [`.env.example`](../.env.exa
 
 | Variable | Default | Read By | Description |
 | --- | --- | --- | --- |
-| `BIND_HOST` | `127.0.0.1` | `.env.example`, installers | Network interface bound by `install.sh` / `install.ps1`. Keep `127.0.0.1` and expose privately via Tailscale Serve. |
+| `BIND_HOST` | `127.0.0.1` | `.env.example` (written by installers) | Documented localhost bind address. Note: `install.sh` and `install.ps1` do **not** read `BIND_HOST` from the environment — they hardcode `127.0.0.1` and write both `HOSTNAME=127.0.0.1` and `BIND_HOST=127.0.0.1` into `.env`. |
+| `HOSTNAME` | `127.0.0.1` (`0.0.0.0` in `docker-compose.yml`) | Next.js standalone server | Interface Next.js standalone `server.js` listens on. Native installers hardcode `HOSTNAME=127.0.0.1`; `docker-compose.yml` sets `HOSTNAME=0.0.0.0` inside the container while binding host port `127.0.0.1:3847:3847`. |
 | `PORT` | `3847` | Next.js / installers / Docker | Local HTTP port for the command center server. |
-| `DATA_DIR` | `./data` (`/data` in Docker) | `src/lib/storage.ts` | Persistent directory for JSON state files and `0600` secrets. Created automatically if missing. |
+| `DATA_DIR` | `./data` (`/data` in Docker) | `src/lib/storage.ts` | Persistent directory (`0700`) for JSON state files and `0600` secrets. Created automatically if missing. |
 | `DEMO_MODE` | `true` (`false` in `docker-compose.yml`) | `src/lib/config-store.ts` | `true` loads 10 fictional homelab devices + 30 fictional bots. `false` uses live Tailscale + Bot Ingest. Toggleable at runtime on the **Setup** tab. |
-| `TRUST_PROXY` | `false` | `src/lib/auth.ts` | Set to `true` behind Tailscale Serve or another TLS-terminating reverse proxy so `X-Forwarded-Proto: https` marks cookies `Secure`. |
+| `TRUST_PROXY` | `false` (`true` set by installers with Serve) | `src/lib/auth.ts`, `src/app/api/terminal/route.ts` | **Required (`true`) behind Tailscale Serve or another reverse proxy.** Honors rightmost `X-Forwarded-Proto`, `X-Forwarded-Host`, and `X-Forwarded-For` (or `X-Real-IP`), and enables `TERMINAL_OWNER_LOGIN` checking against `Tailscale-User-Login`. `install.sh` / `install.ps1` set `TRUST_PROXY=true` automatically unless `--no-serve` / `-NoServe` is passed; Docker users behind Tailscale Serve must set `TRUST_PROXY=true` in `.env`. |
 
 ---
 
@@ -49,12 +50,12 @@ Live network discovery runs in priority order: **(1)** local `tailscaled` Unix s
 
 | Variable | Default | Read By | Description |
 | --- | --- | --- | --- |
-| `OLLAMA_URL` | `auto` | `src/lib/config-store.ts` | Probes localhost and tailnet peers on `:11434` (`auto`), uses an explicit URL (e.g., `http://127.0.0.1:11434`), or disables probing (`off`). |
+| `OLLAMA_URL` | `auto` | `src/lib/config-store.ts`, `src/lib/ssrf.ts` | Probes localhost and tailnet peers on `:11434` (`auto`), disables probing (`off`), or uses an explicit target allowed by `validateOllamaUrl`: localhost/loopback `:11434`, Tailscale CGNAT/ULA IP `:11434`, or MagicDNS `*.ts.net` (HTTP `:11434`, HTTPS `:443` or `:11434`). Redirects are disabled (`redirect: "manual"`). |
 | `WORKSPACE_CHAT_URL` | *(unset)* | `src/lib/config-store.ts` | Optional HTTPS link to your team/homelab chat tool shown in the UI and Command Palette. |
 | `WORKSPACE_DOCS_URL` | *(unset)* | `src/lib/config-store.ts` | Optional HTTPS link to your runbooks/wiki shown in the UI and Command Palette. |
 | `ASSISTANT_LAUNCH_URL` | *(unset)* | `src/lib/config-store.ts` | Optional deep-link template supporting `{bot}` and `{prompt}` placeholders for quick AI check-ins. |
-| `TERMINAL_ENABLED` | `false` | `src/lib/terminal-auth.ts` | Set to `true` to enable execution of the 7 allowlisted read-only host diagnostic commands behind RFC 6238 TOTP 2FA. |
-| `TERMINAL_OWNER_LOGIN` | *(unset)* | `.env.example` (reserved) | Optional placeholder in `.env.example` for Tailscale Serve identity header pinning; currently informational while TOTP 2FA + Funnel hard-blocking guard `/api/terminal`. |
+| `TERMINAL_ENABLED` | `false` | `src/lib/terminal-auth.ts`, `src/app/api/terminal/route.ts` | Set to `true` to enable the optional 2FA diagnostic console. When `false`, **all** `POST /api/terminal` actions return HTTP `403`. |
+| `TERMINAL_OWNER_LOGIN` | *(unset)* | `src/app/api/terminal/route.ts` | Optional Tailscale user login email. Enforced against the `Tailscale-User-Login` header on `/api/terminal` when `TRUST_PROXY=true` (returns HTTP `403` on mismatch or missing header). |
 
 ---
 

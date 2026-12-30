@@ -8,6 +8,7 @@ Homelab Command Center is a single self-hosted **Next.js 16** (App Router + Reac
 
 ```text
 src/
+├── proxy.ts                        # Global Tailscale-Funnel-Request hard-block (HTTP 403)
 ├── app/
 │   ├── page.tsx                    # Unified app shell entry point
 │   ├── manifest.ts                 # Installable PWA web app manifest
@@ -29,7 +30,7 @@ src/
 │   └── scene/                      # R3F 3D Manhattan penthouse (OfficeScene, BotFleetLayer, ZoneLabels, CameraRig)
 ├── lib/
 │   ├── auth.ts                     # Scrypt passphrase bootstrap, HMAC session cookies, Bearer auth
-│   ├── ssrf.ts                     # Outbound HTTPS + DNS SSRF guard for webhooks & Web Push
+│   ├── ssrf.ts                     # validateOutboundUrl, validateOllamaUrl, pinnedHttpsRequest
 │   ├── tailscale.ts                # Socket -> CLI -> Tailscale OAuth / API discovery chain
 │   ├── network-label-layout.ts     # Aspect-aware 3D camera pose & 2D label decluttering engine
 │   ├── office-layout.ts            # Procedural penthouse floor plan & portrait/desktop camera framing
@@ -55,7 +56,7 @@ See **[API Reference](API.md)** for full request/response schemas and HTTP statu
 | `/api/auth/status` | `GET` | Public | Reports `{ authenticated, configured, needsBootstrap }` |
 | `/api/auth/bootstrap` | `POST` | Public (first run) | Sets initial operator passphrase (`>= 12` chars) |
 | `/api/auth/login` | `POST` | Public (rate-limited) | Verifies passphrase and sets HMAC session cookie |
-| `/api/auth/logout` | `POST` | Same-origin | Clears session cookie |
+| `/api/auth/logout` | `POST` | Same-origin | Revokes dashboard & terminal sessions server-side and clears both cookies |
 | `/api/network/state` | `GET` | Session | Live Tailscale nodes, host vitals, Ollama status (or Demo snapshot) |
 | `/api/network/ping` | `POST` | Session | Authenticated ping probe for a single inventory device |
 | `/api/network/topology` | `POST` | Session | Canonical revision-checked 2D topology coordinate persistence |
@@ -64,8 +65,8 @@ See **[API Reference](API.md)** for full request/response schemas and HTTP statu
 | `/api/push` | `GET`, `POST`, `DELETE` | Session | VAPID status, SSRF-validated Web Push subscriptions, wakeup test |
 | `/api/bots/state` | `GET` | Session | Current bot fleet snapshot (Demo or Live ingested state) |
 | `/api/bots/ingest` | `POST` | Bearer token | Provider-agnostic Bot Ingest v1.0 JSON snapshot endpoint (2 MB max) |
-| `/api/setup` | `GET`, `POST` | Session | Demo/Live toggle, Tailscale status, config patch, token reveal/rotation |
-| `/api/terminal` | `GET`, `POST` | Session + TOTP | Opt-in allowlisted host diagnostics (blocks Funnel with `403`) |
+| `/api/setup` | `GET`, `POST` | Session | Demo/Live toggle, Tailscale status, config patch, POST token reveal/rotation |
+| `/api/terminal` | `GET`, `POST` | Session + TOTP | Opt-in allowlisted host diagnostics (`TERMINAL_ENABLED`, `TERMINAL_OWNER_LOGIN`, global Funnel `403`) |
 
 ---
 
@@ -86,13 +87,13 @@ See **[API Reference](API.md)** for full request/response schemas and HTTP statu
 
 ## Local Persistence (`DATA_DIR`)
 
-All runtime state lives under `DATA_DIR` (default `./data`, or `/data` in Docker):
+All runtime state lives under `DATA_DIR` (`0700`; default `./data`, or `/data` in Docker):
 
-- `auth.json` (`0600`) — `scrypt` passphrase hash + salt, session secret, Bearer ingest token
-- `config.json` — Demo/Live mode preference, Ollama URL, webhook URL, workspace/assistant links, device labels
-- `topology-layout.json` — Saved 2D topology coordinates & monotonic revision counter
-- `network-aux.json` — Telemetry history, network alerts, and device mute windows
-- `bots-state.json` — Latest validated Bot Ingest v1.0 snapshot
-- `speedtests.json` — Quick/Fiber speed test history (up to 60 entries)
-- `webpush-vapid.json` (`0600`) & `webpush-subs.json` — VAPID keypair and Web Push subscriptions
-- `terminal-2fa.json` (`0600`), `terminal.disabled`, `terminal-audit.jsonl` — Optional 2FA console state & audit trail
+- `auth.json` (`0600`) — `scrypt` passphrase hash + salt, session secret, session epoch, Bearer ingest token
+- `config.json` (`0600`) — Demo/Live mode preference, Ollama URL, webhook URL, workspace/assistant links, device labels
+- `topology-layout.json` (`0644`) — Saved 2D topology coordinates & monotonic revision counter
+- `network-aux.json` (`0644`) — Telemetry history, network alerts, and device mute windows
+- `bots-state.json` (`0644`) — Latest validated Bot Ingest v1.0 snapshot
+- `speedtests.json` (`0644`) — Quick/Fiber speed test history (up to 60 entries)
+- `webpush-vapid.json` (`0600`) & `webpush-subs.json` (`0600`) — VAPID keypair and Web Push subscriptions
+- `terminal-2fa.json` (`0600`), `terminal-sessions.json` (`0600`), `terminal.disabled` (`0600`), `terminal-audit.jsonl` (`0600`) — Optional 2FA console state, hashed sessions, kill switch & audit trail

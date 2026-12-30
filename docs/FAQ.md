@@ -10,7 +10,7 @@ No. There is zero telemetry, no external analytics, and no CDN asset loading at 
 No. All state is stored atomically as local JSON files inside `DATA_DIR` (`./data` locally or `/data` in Docker) with backup-recovery reads (`src/lib/storage.ts`).
 
 ### Should I use Tailscale Serve or Tailscale Funnel?
-**Always use `tailscale serve --bg 3847` (private to your tailnet) and keep Funnel OFF.** Tailscale Serve gives your own devices automatic HTTPS certificates without exposing your homelab dashboard to the public internet. The optional 2FA diagnostic console even hard-blocks `Tailscale-Funnel-Request` headers with HTTP `403`.
+**Always use `tailscale serve --bg 3847` (private to your tailnet) and keep Funnel OFF.** Tailscale Serve gives your own devices automatic HTTPS certificates without exposing your homelab dashboard to the public internet. Requests carrying `Tailscale-Funnel-Request` are blocked globally with HTTP `403` via `src/proxy.ts` and auth helpers.
 
 ### Which AI models and agent frameworks work with the Bots 3D Office?
 Any of them. Bot Ingest v1.0 (`POST /api/bots/ingest`) is completely provider- and model-agnostic. You can push live fleet snapshots from **Grok**, **Claude**, **OpenAI / ChatGPT**, **Gemini**, **local Ollama**, **LangGraph**, **CrewAI**, **AutoGen**, or simple cron/bash/Python scripts. See [`BOT-INTEGRATION.md`](BOT-INTEGRATION.md) and [`bot-ingest-schema.json`](bot-ingest-schema.json).

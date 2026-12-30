@@ -13,7 +13,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-- **Port binding:** `docker-compose.yml` binds `127.0.0.1:3847:3847` on the host so the container is never exposed on LAN/WAN.
+- **Port binding:** `docker-compose.yml` binds `127.0.0.1:3847:3847` on the host (setting `HOSTNAME=0.0.0.0` inside the container) so the container is never exposed on LAN/WAN.
 - **Persistent volume:** Runtime data is stored in the named Docker volume `hcc-data` mounted at `/data` (`DATA_DIR=/data`).
 - **Tailscale inside Docker:**
   - *Linux host:* Uncomment `/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro` in `docker-compose.yml` and run `docker compose up -d`.
@@ -23,7 +23,7 @@ docker compose up -d --build
   tailscale serve --bg 3847
   tailscale serve status
   ```
-  Set `TRUST_PROXY=true` in `.env` and restart with `docker compose up -d`.
+  Set `TRUST_PROXY=true` in `.env` (required behind Tailscale Serve / reverse proxies) and restart with `docker compose up -d`. Native installers (`install.sh` / `install.ps1`) set `TRUST_PROXY=true` automatically unless `--no-serve` / `-NoServe` is passed.
 
 ### Updating Docker Deployment
 ```bash
@@ -114,17 +114,18 @@ Every piece of state lives inside `DATA_DIR` (`./data` for native installs, or t
 
 | File | Permissions | Contents |
 | --- | --- | --- |
-| `auth.json` | `0600` | `scrypt` passphrase hash & salt, HMAC session secret, Bearer ingest token |
-| `config.json` | `0644` | Demo/Live toggle, Ollama URL, webhook URL, workspace links, device labels |
+| `auth.json` | `0600` | `scrypt` passphrase hash & salt, HMAC session secret, session epoch, Bearer ingest token |
+| `config.json` | `0600` | Demo/Live toggle, Ollama URL, webhook URL, workspace links, device labels |
 | `topology-layout.json` | `0644` | Saved 2D topology node coordinates & monotonic revision |
 | `network-aux.json` | `0644` | Telemetry history, network alerts, muted device windows |
 | `bots-state.json` | `0644` | Latest validated Bot Ingest v1.0 snapshot |
 | `speedtests.json` | `0644` | Recent Quick/Fiber speed test history (last 60 entries) |
 | `webpush-vapid.json` | `0600` | Generated VAPID keypair for Web Push |
-| `webpush-subs.json` | `0644` | Saved browser Web Push subscriber endpoints |
+| `webpush-subs.json` | `0600` | Saved browser Web Push subscriber endpoints |
 | `terminal-2fa.json` | `0600` | Enrolled TOTP secret, lockout counters, replay step (if 2FA console used) |
-| `terminal.disabled` | `0644` | Present only when the terminal kill switch is active |
-| `terminal-audit.jsonl` | `0644` | Append-only audit trail for the optional 2FA console |
+| `terminal-sessions.json` | `0600` | SHA-256 hashed active `hcc_term_sess` terminal sessions (if 2FA console used) |
+| `terminal.disabled` | `0600` | Present only when the terminal kill switch is active |
+| `terminal-audit.jsonl` | `0600` | Append-only audit trail for the optional 2FA console |
 
 ### Backup (Native Install)
 ```bash
@@ -149,7 +150,7 @@ docker compose start
 2. Extract the backup archive into `DATA_DIR` (or into the `hcc-data` Docker volume).
 3. Enforce strict permissions on secret files:
    ```bash
-   chmod 600 "$DATA_DIR"/auth.json "$DATA_DIR"/webpush-vapid.json "$DATA_DIR"/terminal-2fa.json 2>/dev/null || true
+   chmod 600 "$DATA_DIR"/auth.json "$DATA_DIR"/config.json "$DATA_DIR"/webpush-vapid.json "$DATA_DIR"/webpush-subs.json "$DATA_DIR"/terminal-2fa.json "$DATA_DIR"/terminal-sessions.json "$DATA_DIR"/terminal.disabled "$DATA_DIR"/terminal-audit.jsonl 2>/dev/null || true
    ```
 4. Start the service and verify `curl -fsS http://127.0.0.1:3847/api/health`.
 
