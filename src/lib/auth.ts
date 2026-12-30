@@ -7,7 +7,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import path from "node:path";
-import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
+import { atomicWriteJson, getDataDir, readJsonWithRecovery, withFileLockSync } from "./storage";
 
 export const SESSION_COOKIE = "hcc_session";
 export const MIN_PASSPHRASE_LENGTH = 12;
@@ -322,32 +322,36 @@ export function bootstrapPassphrase(passphrase: string): {
   ok: boolean;
   error?: string;
 } {
-  const state = getAuthState();
-  if (!state.needsBootstrap) {
-    return { ok: false, error: "Authentication is already configured" };
-  }
-  const clean = passphrase.trim();
-  if (clean.length < MIN_PASSPHRASE_LENGTH) {
-    return {
-      ok: false,
-      error: `Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters`,
-    };
-  }
-  const stored = ensureStoredAuth();
-  const { salt, hash } = hashPassphrase(clean);
-  stored.passphraseSalt = salt;
-  stored.passphraseHash = hash;
-  stored.sessionEpoch = (stored.sessionEpoch || 1) + 1;
-  stored.updatedAt = new Date().toISOString();
-  atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
-  return { ok: true };
+  return withFileLockSync(authFilePath(), () => {
+    const state = getAuthState();
+    if (!state.needsBootstrap) {
+      return { ok: false, error: "Authentication is already configured" };
+    }
+    const clean = passphrase.trim();
+    if (clean.length < MIN_PASSPHRASE_LENGTH) {
+      return {
+        ok: false,
+        error: `Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters`,
+      };
+    }
+    const stored = ensureStoredAuth();
+    const { salt, hash } = hashPassphrase(clean);
+    stored.passphraseSalt = salt;
+    stored.passphraseHash = hash;
+    stored.sessionEpoch = (stored.sessionEpoch || 1) + 1;
+    stored.updatedAt = new Date().toISOString();
+    atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+    return { ok: true };
+  });
 }
 
 export function revokeAllDashboardSessions(): void {
-  const stored = ensureStoredAuth();
-  stored.sessionEpoch = (stored.sessionEpoch || 1) + 1;
-  stored.updatedAt = new Date().toISOString();
-  atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+  withFileLockSync(authFilePath(), () => {
+    const stored = ensureStoredAuth();
+    stored.sessionEpoch = (stored.sessionEpoch || 1) + 1;
+    stored.updatedAt = new Date().toISOString();
+    atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+  });
 }
 
 export function isFunnelRequest(request: Request): boolean {
@@ -369,18 +373,20 @@ export function verifyPassphrase(candidate: string): boolean {
 }
 
 export function rotateIngestToken(): string {
-  const stored = ensureStoredAuth();
-  const envIngestToken = readEnvIngestToken();
-  stored.ingestToken = randomBytes(24).toString("base64url");
-  if (envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH) {
-    // Supersede the current env token so rotation takes effect immediately without restart.
-    stored.supersededEnvIngestHash = hashTokenFingerprint(envIngestToken);
-  } else {
-    delete stored.supersededEnvIngestHash;
-  }
-  stored.updatedAt = new Date().toISOString();
-  atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
-  return stored.ingestToken;
+  return withFileLockSync(authFilePath(), () => {
+    const stored = ensureStoredAuth();
+    const envIngestToken = readEnvIngestToken();
+    stored.ingestToken = randomBytes(24).toString("base64url");
+    if (envIngestToken.length >= MIN_INGEST_TOKEN_LENGTH) {
+      // Supersede the current env token so rotation takes effect immediately without restart.
+      stored.supersededEnvIngestHash = hashTokenFingerprint(envIngestToken);
+    } else {
+      delete stored.supersededEnvIngestHash;
+    }
+    stored.updatedAt = new Date().toISOString();
+    atomicWriteJson(authFilePath(), stored, { privateFile: true, backup: true });
+    return stored.ingestToken;
+  });
 }
 
 function encodePayload(payload: object): string {

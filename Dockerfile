@@ -22,7 +22,8 @@ ENV DATA_DIR=/data
 RUN addgroup --system --gid 1001 nodejs \
   && adduser --system --uid 1001 nextjs \
   && mkdir -p /data \
-  && chown -R nextjs:nodejs /data
+  && chown -R nextjs:nodejs /data \
+  && chmod 700 /data
 
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./

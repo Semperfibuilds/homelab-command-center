@@ -10,8 +10,143 @@ export function getDataDir(): string {
   return path.resolve(process.cwd(), "data");
 }
 
+const LOCK_STALE_MS = 10_000;
+const SYNC_LOCK_TIMEOUT_MS = 2_000;
+const ASYNC_LOCK_TIMEOUT_MS = 5_000;
+const LOCK_RETRY_MS = 5;
+const asyncLockQueues = new Map<string, Promise<unknown>>();
+const syncSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(syncSleepBuffer, 0, 0, ms);
+}
+
+function tryRecoverStaleLock(lockPath: string): boolean {
+  try {
+    const stat = fs.statSync(lockPath);
+    if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+      fs.unlinkSync(lockPath);
+      return true;
+    }
+  } catch {
+    // Lock already removed or inaccessible
+  }
+  return false;
+}
+
+function tryAcquireLockFile(lockPath: string): number | null {
+  try {
+    const fd = fs.openSync(lockPath, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, `${process.pid}:${Date.now()}\n`, "utf8");
+    } catch {
+      // Lock metadata is best-effort
+    }
+    return fd;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EEXIST") {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function releaseLockFile(lockPath: string, fd: number): void {
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Already closed
+  }
+  try {
+    fs.unlinkSync(lockPath);
+  } catch {
+    // Already removed
+  }
+}
+
+export async function withFileLock<T>(
+  filePath: string,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const resolved = path.resolve(filePath);
+  const previous = asyncLockQueues.get(resolved) ?? Promise.resolve();
+
+  let releaseQueue!: () => void;
+  const next = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+  const chained = previous.then(() => next);
+  asyncLockQueues.set(resolved, chained);
+
+  await previous;
+
+  try {
+    fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+    const lockPath = `${resolved}.lock`;
+    const deadline = Date.now() + ASYNC_LOCK_TIMEOUT_MS;
+    let fd: number | null = null;
+
+    while (fd === null) {
+      fd = tryAcquireLockFile(lockPath);
+      if (fd !== null) break;
+      if (tryRecoverStaleLock(lockPath)) {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out acquiring lock for ${path.basename(resolved)}`);
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+    }
+
+    try {
+      return await fn();
+    } finally {
+      releaseLockFile(lockPath, fd);
+    }
+  } finally {
+    releaseQueue();
+    if (asyncLockQueues.get(resolved) === chained) {
+      asyncLockQueues.delete(resolved);
+    }
+  }
+}
+
+export function withFileLockSync<T>(filePath: string, fn: () => T): T {
+  const resolved = path.resolve(filePath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  const lockPath = `${resolved}.lock`;
+  const deadline = Date.now() + SYNC_LOCK_TIMEOUT_MS;
+  let fd: number | null = null;
+
+  while (fd === null) {
+    fd = tryAcquireLockFile(lockPath);
+    if (fd !== null) break;
+    if (tryRecoverStaleLock(lockPath)) {
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out acquiring lock for ${path.basename(resolved)}`);
+    }
+    sleepSync(LOCK_RETRY_MS);
+  }
+
+  try {
+    return fn();
+  } finally {
+    releaseLockFile(lockPath, fd);
+  }
+}
+
 export function ensureDataDir(dir = getDataDir()): string {
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // Ignore on filesystems without POSIX permissions
+    }
+  }
   return dir;
 }
 
@@ -25,8 +160,16 @@ export function atomicWriteJson(
 
   const serialized = JSON.stringify(data, null, 2);
   if (options.backup && fs.existsSync(filePath)) {
+    const bakPath = `${filePath}.bak`;
     try {
-      fs.copyFileSync(filePath, `${filePath}.bak`);
+      fs.copyFileSync(filePath, bakPath);
+      if (options.privateFile && process.platform !== "win32") {
+        try {
+          fs.chmodSync(bakPath, 0o600);
+        } catch {
+          // Ignore on filesystems without POSIX permissions
+        }
+      }
     } catch {
       // Best-effort backup
     }

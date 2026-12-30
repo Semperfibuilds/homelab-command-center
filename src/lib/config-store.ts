@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import path from "node:path";
-import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
+import { atomicWriteJson, getDataDir, readJsonWithRecovery, withFileLockSync } from "./storage";
 
 export interface LanDeviceConfig {
   id: string;
@@ -62,16 +62,18 @@ export function getRuntimeConfig(): RuntimeConfig {
 }
 
 export function updateRuntimeConfig(patch: Partial<RuntimeConfig>): RuntimeConfig {
-  const current = getRuntimeConfig();
-  const next: RuntimeConfig = {
-    ...current,
-    ...patch,
-    lanDevices: Array.isArray(patch.lanDevices) ? patch.lanDevices : current.lanDevices,
-    deviceLabels:
-      patch.deviceLabels && typeof patch.deviceLabels === "object"
-        ? patch.deviceLabels
-        : current.deviceLabels,
-  };
-  atomicWriteJson(configFilePath(), next, { backup: true });
-  return next;
+  return withFileLockSync(configFilePath(), () => {
+    const current = getRuntimeConfig();
+    const next: RuntimeConfig = {
+      ...current,
+      ...patch,
+      lanDevices: Array.isArray(patch.lanDevices) ? patch.lanDevices : current.lanDevices,
+      deviceLabels:
+        patch.deviceLabels && typeof patch.deviceLabels === "object"
+          ? patch.deviceLabels
+          : current.deviceLabels,
+    };
+    atomicWriteJson(configFilePath(), next, { privateFile: true, backup: true });
+    return next;
+  });
 }

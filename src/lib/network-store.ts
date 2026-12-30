@@ -4,7 +4,13 @@ import { dispatchAlertNotifications } from "./alerts-dispatch";
 import { getRuntimeConfig } from "./config-store";
 import { buildDemoNetworkState } from "./demo-data";
 import { getSpeedTestHistory } from "./speedtest";
-import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
+import {
+  atomicWriteJson,
+  getDataDir,
+  readJsonWithRecovery,
+  withFileLock,
+  withFileLockSync,
+} from "./storage";
 import {
   collectLocalHostStats,
   detectTailscaleNetwork,
@@ -56,92 +62,98 @@ export function saveTopologyLayout(
   incomingPositions: Record<string, TopologyPosition>,
   expectedRevision?: number,
 ): { ok: true; layout: TopologyLayout; changed: boolean } | { ok: false; status: number; error: string } {
-  const current = readTopologyLayout();
-  if (
-    expectedRevision !== undefined &&
-    Number.isFinite(expectedRevision) &&
-    expectedRevision < current.revision
-  ) {
-    return {
-      ok: false,
-      status: 409,
-      error: "Stale topology revision; reload latest layout before saving.",
-    };
-  }
-
-  const sanitized: Record<string, TopologyPosition> = {};
-  for (const [id, pos] of Object.entries(incomingPositions)) {
+  return withFileLockSync(topologyPath(), () => {
+    const current = readTopologyLayout();
     if (
-      !id ||
-      id.length > 80 ||
-      typeof pos?.x !== "number" ||
-      typeof pos?.y !== "number" ||
-      !Number.isFinite(pos.x) ||
-      !Number.isFinite(pos.y)
+      expectedRevision !== undefined &&
+      Number.isFinite(expectedRevision) &&
+      expectedRevision < current.revision
     ) {
-      continue;
+      return {
+        ok: false,
+        status: 409,
+        error: "Stale topology revision; reload latest layout before saving.",
+      };
     }
-    sanitized[id] = {
-      x: Math.round(Math.max(40, Math.min(920, pos.x))),
-      y: Math.round(Math.max(40, Math.min(540, pos.y))),
+
+    const sanitized: Record<string, TopologyPosition> = {};
+    for (const [id, pos] of Object.entries(incomingPositions)) {
+      if (
+        !id ||
+        id.length > 80 ||
+        typeof pos?.x !== "number" ||
+        typeof pos?.y !== "number" ||
+        !Number.isFinite(pos.x) ||
+        !Number.isFinite(pos.y)
+      ) {
+        continue;
+      }
+      sanitized[id] = {
+        x: Math.round(Math.max(40, Math.min(920, pos.x))),
+        y: Math.round(Math.max(40, Math.min(540, pos.y))),
+      };
+    }
+
+    const canonicalCurrent = JSON.stringify(
+      Object.keys(current.positions)
+        .sort()
+        .map((k) => [k, current.positions[k]]),
+    );
+    const canonicalNext = JSON.stringify(
+      Object.keys(sanitized)
+        .sort()
+        .map((k) => [k, sanitized[k]]),
+    );
+
+    if (canonicalCurrent === canonicalNext) {
+      return { ok: true, layout: current, changed: false };
+    }
+
+    const next: TopologyLayout = {
+      revision: current.revision + 1,
+      updatedAt: new Date().toISOString(),
+      positions: sanitized,
     };
-  }
-
-  const canonicalCurrent = JSON.stringify(
-    Object.keys(current.positions)
-      .sort()
-      .map((k) => [k, current.positions[k]]),
-  );
-  const canonicalNext = JSON.stringify(
-    Object.keys(sanitized)
-      .sort()
-      .map((k) => [k, sanitized[k]]),
-  );
-
-  if (canonicalCurrent === canonicalNext) {
-    return { ok: true, layout: current, changed: false };
-  }
-
-  const next: TopologyLayout = {
-    revision: current.revision + 1,
-    updatedAt: new Date().toISOString(),
-    positions: sanitized,
-  };
-  atomicWriteJson(topologyPath(), next, { backup: true });
-  return { ok: true, layout: next, changed: true };
+    atomicWriteJson(topologyPath(), next, { backup: true });
+    return { ok: true, layout: next, changed: true };
+  });
 }
 
 export function acknowledgeNetworkAlert(alertId: string): boolean {
-  const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
-    history: [],
-    alerts: [],
-    mutedDevices: {},
-    consecutiveFailures: {},
-  });
-  let found = false;
-  for (const a of aux.alerts) {
-    if (a.id === alertId) {
-      a.acknowledged = true;
-      found = true;
+  return withFileLockSync(auxPath(), () => {
+    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
+      history: [],
+      alerts: [],
+      mutedDevices: {},
+      consecutiveFailures: {},
+    });
+    let found = false;
+    for (const a of aux.alerts) {
+      if (a.id === alertId) {
+        a.acknowledged = true;
+        found = true;
+      }
     }
-  }
-  if (found) {
-    atomicWriteJson(auxPath(), aux, { backup: true });
-  }
-  return found;
+    if (found) {
+      atomicWriteJson(auxPath(), aux, { backup: true });
+    }
+    return found;
+  });
 }
 
 export function muteDeviceAlerts(deviceId: string, minutes: number): string {
-  const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
-    history: [],
-    alerts: [],
-    mutedDevices: {},
-    consecutiveFailures: {},
+  return withFileLockSync(auxPath(), () => {
+    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
+      history: [],
+      alerts: [],
+      mutedDevices: {},
+      consecutiveFailures: {},
+    });
+    const until = new Date(Date.now() + Math.max(5, Math.min(1440, minutes)) * 60_000).toISOString();
+    aux.mutedDevices[deviceId] = until;
+    atomicWriteJson(auxPath(), aux, { backup: true });
+    return until;
   });
-  const until = new Date(Date.now() + Math.max(5, Math.min(1440, minutes)) * 60_000).toISOString();
-  aux.mutedDevices[deviceId] = until;
-  atomicWriteJson(auxPath(), aux, { backup: true });
-  return until;
 }
 
 export async function getNetworkState(): Promise<NetworkState> {
@@ -223,91 +235,95 @@ export async function getNetworkState(): Promise<NetworkState> {
     });
   }
 
-  const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
-    history: [],
-    alerts: [],
-    mutedDevices: {},
-    consecutiveFailures: {},
-  });
   const nowIso = new Date().toISOString();
-  aux.history.push({
-    ts: nowIso,
-    cpuPct: host.cpuPct,
-    ramPct: host.ramPct,
-    diskPct: host.diskPct,
-  });
-  aux.history = aux.history.slice(-120);
+  const { history, alerts } = await withFileLock(auxPath(), () => {
+    const aux = readJsonWithRecovery<StoredNetworkAux>(auxPath(), {
+      history: [],
+      alerts: [],
+      mutedDevices: {},
+      consecutiveFailures: {},
+    });
+    aux.history.push({
+      ts: nowIso,
+      cpuPct: host.cpuPct,
+      ramPct: host.ramPct,
+      diskPct: host.diskPct,
+    });
+    aux.history = aux.history.slice(-120);
 
-  // Consecutive-failure alert gating (2 consecutive offline samples before alerting)
-  // Preserve acknowledged state and original timestamp across polls while the condition stays active.
-  const prevAlertsById = new Map<string, NetworkAlert>();
-  for (const existing of aux.alerts) {
-    prevAlertsById.set(existing.id, existing);
-  }
+    // Consecutive-failure alert gating (2 consecutive offline samples before alerting)
+    // Preserve acknowledged state and original timestamp across polls while the condition stays active.
+    const prevAlertsById = new Map<string, NetworkAlert>();
+    for (const existing of aux.alerts) {
+      prevAlertsById.set(existing.id, existing);
+    }
 
-  const alerts: NetworkAlert[] = [];
-  const newlyTriggered: NetworkAlert[] = [];
+    const nextAlerts: NetworkAlert[] = [];
+    const newlyTriggered: NetworkAlert[] = [];
 
-  for (const dev of devices) {
-    if (!dev.online && !dev.isSelf) {
-      aux.consecutiveFailures[dev.id] = (aux.consecutiveFailures[dev.id] ?? 0) + 1;
-      const mutedUntil = aux.mutedDevices[dev.id];
-      const isMuted = mutedUntil ? Date.parse(mutedUntil) > Date.now() : false;
-      if (aux.consecutiveFailures[dev.id]! >= 2 && !isMuted) {
-        const alertId = `net-offline-${dev.id}`;
+    for (const dev of devices) {
+      if (!dev.online && !dev.isSelf) {
+        aux.consecutiveFailures[dev.id] = (aux.consecutiveFailures[dev.id] ?? 0) + 1;
+        const mutedUntil = aux.mutedDevices[dev.id];
+        const isMuted = mutedUntil ? Date.parse(mutedUntil) > Date.now() : false;
+        if (aux.consecutiveFailures[dev.id]! >= 2 && !isMuted) {
+          const alertId = `net-offline-${dev.id}`;
+          const prev = prevAlertsById.get(alertId);
+          const alert: NetworkAlert = {
+            id: alertId,
+            deviceId: dev.id,
+            deviceName: dev.name,
+            title: `${dev.name} is offline`,
+            summary: `Observed offline for ${aux.consecutiveFailures[dev.id]} consecutive polls.`,
+            severity: "warning",
+            ts: prev?.ts ?? nowIso,
+            acknowledged: prev?.acknowledged ?? false,
+          };
+          nextAlerts.push(alert);
+          if (!prev) newlyTriggered.push(alert);
+        }
+      } else {
+        aux.consecutiveFailures[dev.id] = 0;
+      }
+      if (typeof dev.keyExpiryDays === "number" && dev.keyExpiryDays <= 14) {
+        const alertId = `net-key-${dev.id}`;
         const prev = prevAlertsById.get(alertId);
         const alert: NetworkAlert = {
           id: alertId,
           deviceId: dev.id,
           deviceName: dev.name,
-          title: `${dev.name} is offline`,
-          summary: `Observed offline for ${aux.consecutiveFailures[dev.id]} consecutive polls.`,
-          severity: "warning",
+          title: `Tailscale key expires in ${dev.keyExpiryDays}d`,
+          summary: `Re-authenticate ${dev.name} on Tailscale before expiry.`,
+          severity: dev.keyExpiryDays <= 3 ? "critical" : "warning",
           ts: prev?.ts ?? nowIso,
           acknowledged: prev?.acknowledged ?? false,
         };
-        alerts.push(alert);
+        nextAlerts.push(alert);
         if (!prev) newlyTriggered.push(alert);
       }
-    } else {
-      aux.consecutiveFailures[dev.id] = 0;
     }
-    if (typeof dev.keyExpiryDays === "number" && dev.keyExpiryDays <= 14) {
-      const alertId = `net-key-${dev.id}`;
-      const prev = prevAlertsById.get(alertId);
-      const alert: NetworkAlert = {
-        id: alertId,
-        deviceId: dev.id,
-        deviceName: dev.name,
-        title: `Tailscale key expires in ${dev.keyExpiryDays}d`,
-        summary: `Re-authenticate ${dev.name} on Tailscale before expiry.`,
-        severity: dev.keyExpiryDays <= 3 ? "critical" : "warning",
-        ts: prev?.ts ?? nowIso,
-        acknowledged: prev?.acknowledged ?? false,
-      };
-      alerts.push(alert);
-      if (!prev) newlyTriggered.push(alert);
-    }
-  }
-  aux.alerts = alerts;
-  atomicWriteJson(auxPath(), aux);
+    aux.alerts = nextAlerts;
+    atomicWriteJson(auxPath(), aux);
 
-  if (newlyTriggered.length > 0) {
-    void dispatchAlertNotifications({
-      source: "network",
-      title:
-        newlyTriggered.length === 1
-          ? newlyTriggered[0]!.title
-          : `${newlyTriggered.length} new network alerts`,
-      summary: newlyTriggered.map((a) => a.title).join("; "),
-      count: newlyTriggered.length,
-      items: newlyTriggered.map((a) => ({
-        id: a.id,
-        title: a.title,
-        severity: a.severity,
-      })),
-    });
-  }
+    if (newlyTriggered.length > 0) {
+      void dispatchAlertNotifications({
+        source: "network",
+        title:
+          newlyTriggered.length === 1
+            ? newlyTriggered[0]!.title
+            : `${newlyTriggered.length} new network alerts`,
+        summary: newlyTriggered.map((a) => a.title).join("; "),
+        count: newlyTriggered.length,
+        items: newlyTriggered.map((a) => ({
+          id: a.id,
+          title: a.title,
+          severity: a.severity,
+        })),
+      });
+    }
+
+    return { history: aux.history, alerts: nextAlerts };
+  });
 
   // Default circular layout for newly discovered devices
   const defaultPositions: Record<string, TopologyPosition> = {};
@@ -333,7 +349,7 @@ export async function getNetworkState(): Promise<NetworkState> {
     tailscale: tsResult.detection,
     host,
     devices,
-    history: aux.history,
+    history,
     ollama,
     speedTests: speed.history,
     speedTestRunning: speed.running,

@@ -2,7 +2,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
+import { atomicWriteJson, getDataDir, readJsonWithRecovery, withFileLockSync } from "./storage";
 
 export const TERMINAL_COOKIE = "hcc_term_sess";
 
@@ -229,106 +229,112 @@ export function enrollTotp(account = "owner@example.ts.net"): {
   secret: string;
   otpauthUri: string;
 } {
-  const secret = generateTotpSecret();
-  const record: TerminalTotpRecord = {
-    version: 1,
-    secret,
-    issuer: "Homelab Command Center",
-    account,
-    enrolledAt: new Date().toISOString(),
-    failures: 0,
-    lockoutLevel: 0,
-    lockoutUntilMs: 0,
-    lastUsedStep: -1,
-  };
-  atomicWriteJson(totpFilePath(), record, { privateFile: true });
-  revokeAllTerminalSessions();
-  appendTerminalAudit("totp_enrolled", `Enrolled 2FA for ${account}`);
-  return {
-    secret,
-    otpauthUri: buildOtpAuthUri(secret, account, record.issuer),
-  };
+  return withFileLockSync(totpFilePath(), () => {
+    const secret = generateTotpSecret();
+    const record: TerminalTotpRecord = {
+      version: 1,
+      secret,
+      issuer: "Homelab Command Center",
+      account,
+      enrolledAt: new Date().toISOString(),
+      failures: 0,
+      lockoutLevel: 0,
+      lockoutUntilMs: 0,
+      lastUsedStep: -1,
+    };
+    atomicWriteJson(totpFilePath(), record, { privateFile: true });
+    revokeAllTerminalSessions();
+    appendTerminalAudit("totp_enrolled", `Enrolled 2FA for ${account}`);
+    return {
+      secret,
+      otpauthUri: buildOtpAuthUri(secret, account, record.issuer),
+    };
+  });
 }
 
 export function verifyTerminalTotp(
   rawCode: string,
   nowMs = Date.now(),
 ): { ok: true; sessionToken: string } | { ok: false; error: string; lockedUntilMs?: number } {
-  const record = getTotpRecord();
-  if (!record) {
-    return { ok: false, error: "2FA is not enrolled yet." };
-  }
-
-  if (nowMs < record.lockoutUntilMs) {
-    const waitMin = Math.max(1, Math.ceil((record.lockoutUntilMs - nowMs) / 60_000));
-    return {
-      ok: false,
-      error: `Too many failed attempts. Locked for ${waitMin} more minute(s).`,
-      lockedUntilMs: record.lockoutUntilMs,
-    };
-  }
-
-  const cleaned = String(rawCode || "").replace(/\D/g, "");
-  if (cleaned.length !== TOTP_DIGITS) {
-    return { ok: false, error: "Enter a 6-digit authenticator code." };
-  }
-
-  const currentStep = Math.floor(nowMs / 1000 / TOTP_PERIOD);
-  let matchedStep: number | null = null;
-  for (const delta of [-1, 0, 1]) {
-    const candidateStep = currentStep + delta;
-    if (candidateStep <= record.lastUsedStep) continue;
-    const expected = computeTotpCode(record.secret, candidateStep);
-    if (timingSafeEqual(Buffer.from(expected), Buffer.from(cleaned))) {
-      matchedStep = candidateStep;
-      break;
+  return withFileLockSync(totpFilePath(), () => {
+    const record = getTotpRecord();
+    if (!record) {
+      return { ok: false, error: "2FA is not enrolled yet." };
     }
-  }
 
-  if (matchedStep !== null) {
-    record.lastUsedStep = matchedStep;
-    record.failures = 0;
-    record.lockoutLevel = 0;
-    record.lockoutUntilMs = 0;
-    atomicWriteJson(totpFilePath(), record, { privateFile: true });
-
-    const token = randomBytes(32).toString("base64url");
-    const expiresAt = nowMs + TERMINAL_SESSION_TTL_MS;
-    activeSessions.set(token, { token, expiresAt });
-    const sessions = readSessionStore();
-    for (const [k, exp] of Object.entries(sessions)) {
-      if (exp <= nowMs) delete sessions[k];
+    if (nowMs < record.lockoutUntilMs) {
+      const waitMin = Math.max(1, Math.ceil((record.lockoutUntilMs - nowMs) / 60_000));
+      return {
+        ok: false,
+        error: `Too many failed attempts. Locked for ${waitMin} more minute(s).`,
+        lockedUntilMs: record.lockoutUntilMs,
+      };
     }
-    sessions[hashSessionToken(token)] = expiresAt;
-    writeSessionStore(sessions);
-    appendTerminalAudit("unlock_ok", "Unlocked terminal session with TOTP");
-    return { ok: true, sessionToken: token };
-  }
 
-  record.failures += 1;
-  if (record.failures >= MAX_FAILURES) {
-    record.lockoutLevel += 1;
-    const duration = Math.min(
-      MAX_LOCKOUT_MS,
-      BASE_LOCKOUT_MS * 2 ** (record.lockoutLevel - 1),
-    );
-    record.lockoutUntilMs = nowMs + duration;
-    // Keep failure count persisted rather than resetting to 0 until a valid unlock occurs.
+    const cleaned = String(rawCode || "").replace(/\D/g, "");
+    if (cleaned.length !== TOTP_DIGITS) {
+      return { ok: false, error: "Enter a 6-digit authenticator code." };
+    }
+
+    const currentStep = Math.floor(nowMs / 1000 / TOTP_PERIOD);
+    let matchedStep: number | null = null;
+    for (const delta of [-1, 0, 1]) {
+      const candidateStep = currentStep + delta;
+      if (candidateStep <= record.lastUsedStep) continue;
+      const expected = computeTotpCode(record.secret, candidateStep);
+      if (timingSafeEqual(Buffer.from(expected), Buffer.from(cleaned))) {
+        matchedStep = candidateStep;
+        break;
+      }
+    }
+
+    if (matchedStep !== null) {
+      record.lastUsedStep = matchedStep;
+      record.failures = 0;
+      record.lockoutLevel = 0;
+      record.lockoutUntilMs = 0;
+      atomicWriteJson(totpFilePath(), record, { privateFile: true });
+
+      const token = randomBytes(32).toString("base64url");
+      const expiresAt = nowMs + TERMINAL_SESSION_TTL_MS;
+      activeSessions.set(token, { token, expiresAt });
+      withFileLockSync(sessionsFilePath(), () => {
+        const sessions = readSessionStore();
+        for (const [k, exp] of Object.entries(sessions)) {
+          if (exp <= nowMs) delete sessions[k];
+        }
+        sessions[hashSessionToken(token)] = expiresAt;
+        writeSessionStore(sessions);
+      });
+      appendTerminalAudit("unlock_ok", "Unlocked terminal session with TOTP");
+      return { ok: true, sessionToken: token };
+    }
+
+    record.failures += 1;
+    if (record.failures >= MAX_FAILURES) {
+      record.lockoutLevel += 1;
+      const duration = Math.min(
+        MAX_LOCKOUT_MS,
+        BASE_LOCKOUT_MS * 2 ** (record.lockoutLevel - 1),
+      );
+      record.lockoutUntilMs = nowMs + duration;
+      // Keep failure count persisted rather than resetting to 0 until a valid unlock occurs.
+      atomicWriteJson(totpFilePath(), record, { privateFile: true });
+      appendTerminalAudit(
+        "unlock_locked",
+        `Locked for ${Math.round(duration / 60_000)}m after ${record.failures} failed attempts`,
+      );
+      return {
+        ok: false,
+        error: `Invalid code. Terminal locked for ${Math.round(duration / 60_000)} minutes.`,
+        lockedUntilMs: record.lockoutUntilMs,
+      };
+    }
+
     atomicWriteJson(totpFilePath(), record, { privateFile: true });
-    appendTerminalAudit(
-      "unlock_locked",
-      `Locked for ${Math.round(duration / 60_000)}m after ${record.failures} failed attempts`,
-    );
-    return {
-      ok: false,
-      error: `Invalid code. Terminal locked for ${Math.round(duration / 60_000)} minutes.`,
-      lockedUntilMs: record.lockoutUntilMs,
-    };
-  }
-
-  atomicWriteJson(totpFilePath(), record, { privateFile: true });
-  appendTerminalAudit("unlock_failed", `Failed attempt ${record.failures}/${MAX_FAILURES}`);
-  return { ok: false, error: "Invalid authenticator code." };
+    appendTerminalAudit("unlock_failed", `Failed attempt ${record.failures}/${MAX_FAILURES}`);
+    return { ok: false, error: "Invalid authenticator code." };
+  });
 }
 
 export function validateTerminalSession(token: string | undefined, nowMs = Date.now()): boolean {
@@ -342,8 +348,13 @@ export function validateTerminalSession(token: string | undefined, nowMs = Date.
   }
   if (expiresAt <= nowMs) {
     activeSessions.delete(token);
-    delete sessions[key];
-    writeSessionStore(sessions);
+    withFileLockSync(sessionsFilePath(), () => {
+      const latest = readSessionStore();
+      if (typeof latest[key] === "number" && latest[key]! <= nowMs) {
+        delete latest[key];
+        writeSessionStore(latest);
+      }
+    });
     return false;
   }
   return true;
@@ -352,17 +363,21 @@ export function validateTerminalSession(token: string | undefined, nowMs = Date.
 export function revokeTerminalSession(token: string | undefined): void {
   if (!token) return;
   activeSessions.delete(token);
-  const sessions = readSessionStore();
-  const key = hashSessionToken(token);
-  if (key in sessions) {
-    delete sessions[key];
-    writeSessionStore(sessions);
-  }
+  withFileLockSync(sessionsFilePath(), () => {
+    const sessions = readSessionStore();
+    const key = hashSessionToken(token);
+    if (key in sessions) {
+      delete sessions[key];
+      writeSessionStore(sessions);
+    }
+  });
 }
 
 export function revokeAllTerminalSessions(): void {
   activeSessions.clear();
-  writeSessionStore({});
+  withFileLockSync(sessionsFilePath(), () => {
+    writeSessionStore({});
+  });
 }
 
 export function getTerminalStatus(sessionToken?: string) {
