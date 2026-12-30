@@ -1,0 +1,68 @@
+name: Bug Report
+description: Report a defect, regression, or unexpected behavior in Homelab Command Center
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not** include personal emails, real `.ts.net` tailnet hostnames, real IPs, tokens, or passphrases.
+        For security vulnerabilities, use [GitHub Private Security Advisories](https://github.com/Semperfibuilds/homelab-command-center/security/advisories/new) instead.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the app in Demo or Live mode
+        2. Navigate to '...'
+        3. Click / run '...'
+        4. Observe error
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment method
+      options:
+        - Docker Compose
+        - install.sh (Linux / Raspberry Pi)
+        - install.sh (macOS)
+        - install.ps1 (Windows)
+        - Local dev (npm run dev)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - Demo Mode
+        - Live Mode (Tailscale + Bot Ingest)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS, Browser & Node/Docker version
+      placeholder: "e.g., Ubuntu 24.04 / Node 22 / Safari iOS 18 PWA"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or screenshots
+      description: Paste any relevant console or server errors (redacting all hostnames, tokens, and IPs).
+      render: shell

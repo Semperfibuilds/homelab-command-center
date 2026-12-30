@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/Semperfibuilds/homelab-command-center/security/advisories/new
+    about: Privately disclose security issues to maintainers without opening a public issue.
+  - name: Documentation Index
+    url: https://github.com/Semperfibuilds/homelab-command-center/blob/main/docs/README.md
+    about: Read the Setup, API, Configuration, Deployment, Troubleshooting, and FAQ guides.

@@ -22,8 +22,8 @@
   <a href="#tailscale-serve-setup">Tailscale Serve</a> •
   <a href="#ai-assisted-setup">AI Setup</a> •
   <a href="#connecting-bots-bot-ingest-v10">Bot Ingest API</a> •
-  <a href="#security-model">Security</a> •
-  <a href="#configuration--environment-variables">Config</a>
+  <a href="docs/README.md">Docs</a> •
+  <a href="LICENSE">MIT License</a>
 </p>
 
 <br />
@@ -114,31 +114,18 @@
 
 ## Features
 
-- **Network Module (`Network`):**
-  - **3D Neural Core** (`Three.js`) with procedural hardware meshes (routers, towers, laptops, tablets, phones, SBCs), concentric ring layout, aspect-aware portrait/desktop framing, and collision-free 2D label decluttering.
-  - **2D Topology Map** with draggable node positions saved atomically with monotonic revision tracking (`/api/network/topology`), plus automatic fallback when WebGL is unavailable.
-  - **Zero-config Tailscale discovery** across local `tailscaled.sock`, the `tailscale` CLI, Tailscale OAuth clients, or a Tailscale API key — plus live ICMP/TCP ping (`/api/network/ping`), local Ollama auto-probe, server-confirmed Quick/Fiber speed tests (`/api/ops/speedtest`), SSRF-safe webhook & Web Push uptime alerts, and an opt-in TOTP-protected host diagnostic console (`/api/terminal`).
-- **Bots 3D Office (`Bots`):**
-  - Interactive **3D Manhattan penthouse office** (`@react-three/fiber` + `@react-three/drei`) with locally bundled GLB furniture, PBR materials, dusk skyline panorama, walking robots, glass meeting rooms, and ray-occluded nametags that stay cleanly above visible bots.
-  - **2D Floor Plan** toggle, **Fleet Roster**, **Needs You** approval/action queue, **Mailbox** inter-bot feed, **Alerts** timeline, and slide-over **Bot Inspector** with model, uptime, token/cost stats, and recent task logs.
-- **Provider-Agnostic Bot Ingest API v1.0 (`POST /api/bots/ingest`):**
-  - Push live snapshots from any agent runtime — OpenAI, Anthropic Claude, Google Gemini, xAI Grok, Ollama, LangGraph, CrewAI, AutoGen, or custom scripts — over a single Bearer-authenticated JSON endpoint ([`docs/bot-ingest-schema.json`](docs/bot-ingest-schema.json)).
-- **Safe Built-In Demo Mode:**
-  - Boots into **Demo Mode** out of the box with **10 fictional homelab devices** and **30 fictional bots across 6 divisions** so you can explore every screen before connecting live Tailscale or bot feeds. Switch to Live Mode in one click on the **Setup** tab (or via `DEMO_MODE=false`).
-- **8 Built-In Themes:**
-  - `Neural Core`, `Sunset`, `Frost (Light)`, `Synthwave`, `Terminal`, `Ocean`, `Forest`, and `High Contrast` — persisted in the browser and switchable from the top bar or Command Palette.
-- **Installable Mobile PWA:**
-  - Full Web App Manifest (`src/app/manifest.ts`) and custom app icons for **iPhone**, **iPad**, and **Android** over private Tailscale Serve HTTPS.
-- **TV / Wallboard Mode:**
-  - Toggle **TV Mode** from the top bar (or press `Cmd/Ctrl+K`) to hide navigation chrome and maximize the live 3D/2D status canvas on a wall monitor or tablet dock.
-- **Command Palette (`Cmd/Ctrl+K`):**
-  - Fuzzy search across every network device, bot, module tab, theme, Demo/Live mode, and quick action without touching the mouse.
+- **Network Module (`Network`):** 3D Neural Core (`Three.js`) with portrait-aware framing and collision-free labels, draggable 2D Topology Map (`POST /api/network/topology`), zero-config Tailscale discovery (socket / CLI / OAuth / API), live ping, Ollama auto-probe, server-confirmed Quick/Fiber speed tests, SSRF-guarded webhook & Web Push uptime alerts, and an opt-in RFC 6238 TOTP host diagnostic console.
+- **Bots 3D Office (`Bots`):** Interactive 3D Manhattan penthouse (`@react-three/fiber` + `@react-three/drei`) with locally bundled GLB furniture, dusk skyline panorama, walking humanoid bots, ray-occluded nametags, 2D Floor Plan fallback, Fleet Roster, slide-over Bot Inspector, Needs You approval queue, Inter-Bot Mailbox, and Alerts.
+- **Provider-Agnostic Bot Ingest API v1.0 (`POST /api/bots/ingest`):** Stream live agent status from Grok, Claude, OpenAI, Gemini, Ollama, LangGraph, CrewAI, AutoGen, or custom scripts behind a Bearer token ([`docs/API.md`](docs/API.md), [`docs/bot-ingest-schema.json`](docs/bot-ingest-schema.json)).
+- **Safe Built-In Demo Mode:** Boots with 10 fictional homelab devices (`aurora-lab.example.ts.net`) and 30 fictional bots across 6 divisions so you can explore every view before connecting live infrastructure.
+- **8 Built-In Themes:** `Neural Core`, `Sunset`, `Frost (Light)`, `Synthwave`, `Terminal`, `Ocean`, `Forest`, and `High Contrast`.
+- **Mobile PWA, TV Mode & Command Palette:** Installable PWA for iPhone, iPad, and Android over Tailscale Serve HTTPS; chrome-free **TV / Wallboard Mode**; and fuzzy **`Cmd/Ctrl+K` Command Palette** across devices, bots, views, and themes.
 
 ---
 
 ## Architecture Overview
 
-Homelab Command Center runs as a **single self-hosted Next.js 16 server** bound to `127.0.0.1:3847` with zero external database dependencies. All state is stored atomically as JSON files in `DATA_DIR` (`./data` locally or `/data` in Docker).
+Homelab Command Center runs as a **single self-hosted Next.js 16 server** bound to `127.0.0.1:3847` with atomic local JSON persistence in `DATA_DIR` and zero external database dependencies.
 
 ```mermaid
 flowchart LR
@@ -155,11 +142,11 @@ flowchart LR
         Auth["Auth & Security Layer\nscrypt Passphrase • HMAC Cookie\nBearer Token • SSRF Guard • TOTP 2FA"]
         NetAPI["Network APIs\n/api/network/* • /api/ops/speedtest\n/api/push • /api/terminal"]
         BotAPI["Bots & Setup APIs\n/api/bots/state • /api/bots/ingest\n/api/setup • /api/health"]
-        Store[("DATA_DIR\nauth.json (0600) • config.json\nnetwork-state.json • bots-live.json")]
+        Store[("DATA_DIR\nauth.json (0600) • config.json\ntopology-layout.json • bots-state.json")]
     end
 
     subgraph Sources["Homelab & AI Sources"]
-        TS["Tailscale\n(tailscaled.sock / CLI / API / OAuth)"]
+        TS["Tailscale\n(tailscaled.sock / CLI / OAuth / API)"]
         Ollama["Local / Tailnet Ollama\n(:11434)"]
         Runners["Bot Runners\n(Grok / Claude / OpenAI / Gemini / Ollama)"]
     end
@@ -176,7 +163,7 @@ flowchart LR
     BotAPI <--> Store
 ```
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the complete source tree, 15-route API map, 3D label-decluttering design, and `DATA_DIR` persistence layout.
+Deep dive: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** & **[docs/API.md](docs/API.md)**.
 
 ---
 
@@ -188,45 +175,26 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the complete source tree,
 git clone https://github.com/Semperfibuilds/homelab-command-center.git
 cd homelab-command-center
 cp .env.example .env
-# Optional: set DEMO_MODE=true in .env to start in Demo Mode immediately
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:3847`, choose your operator passphrase (**minimum 12 characters**), and you're in. Data persists in the `hcc-data` Docker volume (`/data`).
+Open `http://127.0.0.1:3847` and create your first-run operator passphrase (**minimum 12 characters**).
 
 ### 2. Linux, macOS, or Raspberry Pi (`install.sh`)
-
-```bash
-git clone https://github.com/Semperfibuilds/homelab-command-center.git
-cd homelab-command-center
-./install.sh
-```
-
-Or install directly from GitHub:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Semperfibuilds/homelab-command-center/main/install.sh | bash
 ```
 
-Flags: `--demo`, `--no-serve`, `--update`, `--uninstall`, `--purge`, `--dry-run`.
-Sets up a background **systemd user service** (`homelab-command-center.service`) on Linux/Raspberry Pi or a **launchd LaunchAgent** (`com.homelab.command-center.plist`) on macOS.
+Flags: `--demo`, `--no-serve`, `--update`, `--uninstall`, `--purge`, `--dry-run`. Installs a user `systemd` unit (`homelab-command-center.service`) or macOS `launchd` plist (`com.homelab.command-center.plist`).
 
 ### 3. Windows (`install.ps1`)
-
-```powershell
-git clone https://github.com/Semperfibuilds/homelab-command-center.git
-cd homelab-command-center
-.\install.ps1
-```
-
-Or install directly via PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/Semperfibuilds/homelab-command-center/main/install.ps1 | iex
 ```
 
-Flags: `-Demo`, `-NoServe`, `-Update`, `-Uninstall`, `-Purge`, `-DryRun`, `-InstallDir`, `-Port`, `-RepoUrl`.
-Registers a background Scheduled Task named `HomelabCommandCenter`.
+Flags: `-Demo`, `-NoServe`, `-Update`, `-Uninstall`, `-Purge`, `-DryRun`, `-InstallDir`, `-Port`, `-RepoUrl`. Registers Scheduled Task `HomelabCommandCenter`.
 
 ### 4. Local Development
 
@@ -235,58 +203,36 @@ npm install
 DEMO_MODE=true npm run dev
 ```
 
-For full OS-specific details, see [`docs/SETUP.md`](docs/SETUP.md) and [`docs/MANUAL-SETUP.md`](docs/MANUAL-SETUP.md).
+Full install, service management, Raspberry Pi tuning, and `DATA_DIR` backup/restore instructions: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**, **[docs/SETUP.md](docs/SETUP.md)**, and **[docs/MANUAL-SETUP.md](docs/MANUAL-SETUP.md)**.
 
 ---
 
 ## Tailscale Serve Setup
 
-Homelab Command Center listens on `127.0.0.1:3847` by default so nothing on your LAN or the public internet can reach it directly. Publish it privately to your own Tailscale devices with automatic HTTPS certificates:
+Bind locally to `127.0.0.1:3847` and publish privately inside your tailnet with automatic HTTPS:
 
-1. **Verify Tailscale is connected on the host:**
-   ```bash
-   tailscale status
-   ```
-2. **Confirm the server is healthy locally:**
-   ```bash
-   curl -fsS http://127.0.0.1:3847/api/health
-   # {"ok":true,"service":"homelab-command-center","version":"1.0.0"}
-   ```
-3. **Publish privately inside your tailnet via Tailscale Serve:**
-   ```bash
-   tailscale serve --bg 3847
-   ```
-4. **Confirm Funnel is OFF (tailnet-only):**
-   ```bash
-   tailscale serve status
-   ```
-   Verify the output shows `(tailnet only)` pointing to `http://127.0.0.1:3847`.
-5. **Enable proxy header trust (if running with `.env`):**
-   Set `TRUST_PROXY=true` in `.env` so session cookies detect HTTPS via `X-Forwarded-Proto`.
+```bash
+tailscale status
+curl -fsS http://127.0.0.1:3847/api/health
+tailscale serve --bg 3847
+tailscale serve status   # Confirm "(tailnet only)" — keep Funnel OFF
+```
 
-> **Keep Tailscale Funnel OFF.** Never expose your homelab dashboard to the public internet with `tailscale funnel`. The optional 2FA diagnostic console hard-blocks `Tailscale-Funnel-Request` headers with HTTP `403`.
+Set `TRUST_PROXY=true` in `.env` when running behind Tailscale Serve so session cookies detect HTTPS via `X-Forwarded-Proto`.
+
+> **Keep Tailscale Funnel OFF.** Never expose this dashboard publicly with `tailscale funnel`. The optional 2FA diagnostic console permanently rejects `Tailscale-Funnel-Request` with HTTP `403`.
 
 ---
 
 ## AI-Assisted Setup
 
-Want an AI assistant to install, configure Tailscale Serve, and wire up your bot feed step by step?
-
-Open **[`SETUP-PROMPT.md`](SETUP-PROMPT.md)** and paste it into:
-- **Grok Bot**
-- **ChatGPT** (Codex / Agent / Chat)
-- **Claude** (Claude Code / Desktop / Web)
-- **Gemini** (CLI / Web)
-- **Local Ollama** (or any self-hosted coding agent)
-
-The prompt automatically adapts to **tool-capable agents** (verifies Node 20+/Git/Tailscale, runs `install.sh` / `install.ps1` or Docker Compose, checks `/api/health` and `401` on `/api/network/state`, enables `tailscale serve --bg 3847`) and **chat-only assistants** (gives one copy-pasteable command at a time for your OS and never asks for secrets in chat).
+Open **[`SETUP-PROMPT.md`](SETUP-PROMPT.md)** and paste it into **Grok Bot**, **ChatGPT**, **Claude**, **Gemini**, or a **local Ollama** coding agent. It guides installation, verifies `/api/health` and `401` auth enforcement, configures `tailscale serve --bg 3847`, and wires up Bot Ingest without ever asking for secrets in chat.
 
 ---
 
 ## Connecting Bots (Bot Ingest v1.0)
 
-1. Open the **Setup** tab in the dashboard, reveal or copy your **Bot Ingest Token** (or set `COMMAND_CENTER_INGEST_TOKEN` in `.env`), and switch to **Live Mode**.
-2. Push snapshots on a schedule (every 30–60 seconds via cron, systemd timer, or your agent orchestrator) to `POST /api/bots/ingest`:
+Copy your **Bot Ingest Token** from the **Setup** tab (or set `COMMAND_CENTER_INGEST_TOKEN` in `.env`), switch to **Live Mode**, and push JSON snapshots (`<= 2 MB`) to `POST /api/bots/ingest`:
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:3847/api/bots/ingest \
@@ -294,139 +240,66 @@ curl -fsS -X POST http://127.0.0.1:3847/api/bots/ingest \
   -H "Content-Type: application/json" \
   -d '{
     "schemaVersion": "1.0",
-    "source": "my-agent-runner",
-    "generatedAt": "2026-01-01T00:00:00.000Z",
+    "generatedAt": "2026-12-30T06:00:00.000Z",
     "bots": [
       {
         "id": "ops-watcher",
-        "name": "Ops Watcher",
-        "role": "Infra Monitor",
-        "division": "Operations",
-        "model": "llama-3.3-70b",
+        "name": "Meridian",
+        "division": "command",
+        "title": "Ops Coordinator",
         "status": "working",
-        "task": "Checking homelab backup checksums",
-        "zone": "operations"
+        "completionPct": 80,
+        "currentActivity": "Verifying scheduled backup checksums"
       }
     ],
     "needsYou": [],
-    "alerts": [],
     "mailbox": []
   }'
 ```
 
-You can also run the bundled example script:
+Or run the bundled test publisher:
 
 ```bash
-COMMAND_CENTER_INGEST_TOKEN="<your-token>" ./scripts/push-bots-example.sh
+BOT_INGEST_TOKEN="<your-token>" ./scripts/push-bots-example.sh
 ```
 
-- **Full schema:** [`docs/bot-ingest-schema.json`](docs/bot-ingest-schema.json)
-- **Integration guide (Python, Node.js, cron, systemd, Docker, multi-provider examples):** [`docs/BOT-INTEGRATION.md`](docs/BOT-INTEGRATION.md)
-- **Assistant routine templates (Grok / Claude / OpenAI / Gemini / Ollama):** [`docs/ASSISTANT-ROUTINES.md`](docs/ASSISTANT-ROUTINES.md)
+See **[docs/BOT-INTEGRATION.md](docs/BOT-INTEGRATION.md)**, **[docs/bot-ingest-schema.json](docs/bot-ingest-schema.json)**, and **[docs/API.md](docs/API.md)**.
 
 ---
 
-## Platform Notes
+## Platform, Security & Configuration Summary
 
-| Platform | Install Method | Notes |
-| --- | --- | --- |
-| **Linux / Raspberry Pi** | `./install.sh` or Docker Compose | Installs user systemd unit (`homelab-command-center.service`). On Raspberry Pi or low-power GPUs, switch 3D quality to **Low** or use **2D Map / 2D Floor Plan**. |
-| **macOS** | `./install.sh` or Docker Desktop | Installs LaunchAgent (`com.homelab.command-center.plist`). Auto-detects both Homebrew and Mac App Store Tailscale binaries. |
-| **Windows** | `.\install.ps1` or Docker Desktop | Creates `HomelabCommandCenter` Scheduled Task and detects `tailscale.exe` automatically. |
-| **iPhone (Safari PWA)** | Tailscale app + Safari → **Share → Add to Home Screen** | Portrait-tuned 3D camera angles, edge-clamped labels, bottom navigation dock, and slide-over inspector drawer. |
-| **iPad (Safari PWA)** | Tailscale app + Safari → **Share → Add to Home Screen** | Full split-view and portrait/landscape tablet framing; great for desk wallboard mode. |
-| **Android (Chrome PWA)** | Tailscale app + Chrome → **Menu (⋮) → Install app** | Verified on compact 360×780 viewports with zero label clipping or overlap. |
+- **Platforms & PWA:** Runs on **Linux / Raspberry Pi**, **macOS**, **Windows**, and **Docker**; installs cleanly as a PWA on **iPhone**, **iPad**, and **Android** over Tailscale Serve HTTPS. See **[docs/SETUP.md](docs/SETUP.md)** and **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+- **Security Model:** Mandatory first-run passphrase (`>= 12` chars, `scrypt`), HMAC-SHA256 `HttpOnly` session cookies, same-origin CSRF checks, fail-closed SSRF protection (`src/lib/ssrf.ts`), opt-in allowlisted 2FA TOTP diagnostic console with persistent disk lockout & Funnel `403` block, and zero external runtime CDNs. See **[docs/SECURITY.md](docs/SECURITY.md)** and **[SECURITY.md](SECURITY.md)**.
+- **Configuration:** Key environment variables include `BIND_HOST`, `PORT`, `DATA_DIR`, `DEMO_MODE`, `TRUST_PROXY`, `COMMAND_CENTER_PASSPHRASE`, `COMMAND_CENTER_SESSION_SECRET`, `COMMAND_CENTER_INGEST_TOKEN`, `TAILSCALE_SOCK`, `TAILSCALE_BIN`, `TAILSCALE_TAILNET`, `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_CLIENT_SECRET`, `TAILSCALE_API_KEY`, `OLLAMA_URL`, and `TERMINAL_ENABLED`. Complete table with defaults & aliases: **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+- **Privacy Scan & Verification:** Run `npm run privacy:scan`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` before committing or sharing forks.
+- **Troubleshooting & FAQ:** Quick answers for Tailscale Docker socket/OAuth, proxy cookies, WebGL quality, passphrase reset, TOTP lockouts, and provider support: **[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** & **[docs/FAQ.md](docs/FAQ.md)**.
 
 ---
 
-## Security Model
+## Documentation Index
 
-Homelab Command Center is designed to stay strictly inside your private network:
+Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 
-- **First-run passphrase bootstrap:** No default passwords. First visit requires a passphrase of **at least 12 characters**, hashed with `scrypt` + per-install salt and stored in `DATA_DIR/auth.json` (`0600`).
-- **Signed `HttpOnly` sessions:** HMAC-SHA256 cookies (`SameSite=Lax`, `Secure` over HTTPS / `TRUST_PROXY=true`) protect every API route except `/api/health`, `/api/auth/*`, and Bearer-authenticated `/api/bots/ingest`.
-- **Fail-closed SSRF protection (`src/lib/ssrf.ts`):** All alert webhooks and Web Push subscriptions enforce HTTPS, reject `.local`/`.internal`/`.ts.net`/private/loopback/CGNAT/link-local DNS resolutions, validate push hosts, and disable automatic redirects (`redirect: "manual"`).
-- **Opt-in 2FA diagnostic console:** Disabled by default (`TERMINAL_ENABLED=false`). When enabled, only 7 read-only host commands (`uptime`, `hostname`, `uname -a`, `df -h`, `free -h`, `tailscale status`, `tailscale serve status`) are allowlisted via `execFile`, gated by RFC 6238 TOTP with persistent disk-backed lockout (`DATA_DIR/terminal-2fa.json`), kill switch (`terminal.disabled`), JSONL audit log, and hard HTTP `403` rejection of `Tailscale-Funnel-Request`.
-- **Zero external runtime assets:** All 3D `.glb` models, PBR textures, HDRI maps, and fonts are served locally from `public/`.
-
-Read the complete security architecture in [`docs/SECURITY.md`](docs/SECURITY.md).
-
----
-
-## Configuration & Environment Variables
-
-All configuration is optional — sensible local-only defaults work out of the box (see [`.env.example`](.env.example)).
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `BIND_HOST` | `127.0.0.1` | Host interface bound by installers / `.env` (Docker binds `127.0.0.1:3847:3847` on host). |
-| `PORT` | `3847` | Local HTTP port for the Next.js server. |
-| `DATA_DIR` | `./data` (`/data` in Docker) | Directory for `auth.json`, `config.json`, topology state, live bot snapshots, and audit logs. |
-| `DEMO_MODE` | `true` (`false` in Docker Compose) | `true` boots with 10 fictional homelab devices + 30 fictional bots; `false` uses live Tailscale + Bot Ingest. |
-| `COMMAND_CENTER_PASSPHRASE` | *(first-run web prompt)* | Pre-seed operator passphrase (min 12 chars). Alias: `DASHBOARD_PASSPHRASE`. |
-| `COMMAND_CENTER_SESSION_SECRET` | *(auto-generated)* | HMAC session signing secret (min 32 chars). Alias: `SESSION_SECRET`. |
-| `COMMAND_CENTER_INGEST_TOKEN` | *(auto-generated)* | Bearer token for `POST /api/bots/ingest` (min 24 chars). Alias: `BOT_INGEST_TOKEN`. |
-| `TRUST_PROXY` | `false` | Set `true` behind Tailscale Serve or a TLS reverse proxy so `X-Forwarded-Proto` marks cookies `Secure`. |
-| `TAILSCALE_SOCK` | `/run/tailscale/tailscaled.sock` | Local `tailscaled` Unix socket path for zero-config live node discovery. |
-| `TAILSCALE_BIN` | *(auto-detected)* | Explicit path to the `tailscale` CLI binary if not on `PATH`. |
-| `TAILSCALE_TAILNET` | `-` | Tailscale tailnet name (used with OAuth client or API key). |
-| `TAILSCALE_OAUTH_CLIENT_ID` | *(unset)* | Tailscale OAuth client ID (`devices:core:read` scope). |
-| `TAILSCALE_OAUTH_CLIENT_SECRET` | *(unset)* | Tailscale OAuth client secret. |
-| `TAILSCALE_API_KEY` | *(unset)* | Alternative Tailscale API key for cloud API polling. |
-| `OLLAMA_URL` | `auto` | Probes localhost and tailnet peers on `:11434`, set an explicit `http://host:11434`, or `off`. |
-| `WORKSPACE_CHAT_URL` | *(unset)* | Optional link to your team/homelab chat tool in the UI. |
-| `WORKSPACE_DOCS_URL` | *(unset)* | Optional link to your runbooks/docs wiki in the UI. |
-| `ASSISTANT_LAUNCH_URL` | *(unset)* | Optional deep-link template with `{bot}` and `{prompt}` placeholders. |
-| `TERMINAL_ENABLED` | `false` | Set `true` to enable the TOTP-protected allowlisted host diagnostic console. |
-
-**Installer overrides (`install.sh`):** `HCC_INSTALL_DIR`, `HCC_DATA_DIR`, `HCC_PORT`, `HCC_REPO_URL`.
-
----
-
-## Privacy Scan
-
-Before pushing commits or sharing screenshots, run the built-in privacy scanner:
-
-```bash
-npm run privacy:scan
-```
-
-`scripts/privacy-scan.mjs` scans every tracked file and branch commit author/committer metadata for personal emails, real `.ts.net` tailnet names, private/CGNAT IPs outside RFC 5737 / demo ranges, private keys, bearer tokens, and salted SHA-256 blocklist hashes.
-
-Other verification commands from `package.json`:
-
-```bash
-npm run lint
-npm run typecheck
-npm test
-npm run build
-```
-
----
-
-## Troubleshooting & FAQ
-
-- **Why do I see Demo devices and fictional bots after starting?**
-  Homelab Command Center defaults to Demo Mode (`DEMO_MODE=true`) when first started outside Docker Compose so you can inspect the UI safely. Open the **Setup** tab and toggle to **Live Mode**, or set `DEMO_MODE=false` in `.env`.
-- **Tailscale shows "Not Connected" in Docker.**
-  On Linux, uncomment the read-only socket mount `/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro` in `docker-compose.yml`. On macOS/Windows Docker Desktop (or remote servers), configure `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_CLIENT_SECRET`, and `TAILSCALE_TAILNET` in `.env`.
-- **Session cookie doesn't stick behind Tailscale Serve.**
-  Set `TRUST_PROXY=true` in `.env` and restart the service so Next.js honors `X-Forwarded-Proto: https`.
-- **3D view is slow or WebGL isn't available on my device.**
-  Use the **Quality** selector (`Low` / `Medium` / `High`) in the top bar or switch to **2D Map** (Network) / **2D Plan** (Bots). Both views automatically fall back to 2D if WebGL fails to initialize.
-- **How do I reset a forgotten passphrase?**
-  Stop the server, remove `DATA_DIR/auth.json`, and restart — the app will re-enter first-run bootstrap on the next visit.
-- **Does this work with Claude, Grok, ChatGPT, Gemini, or local Ollama?**
-  Yes. Bot Ingest v1.0 is completely model- and provider-agnostic — any script or orchestrator that can send a JSON `POST` to `/api/bots/ingest` shows up in the 3D office, Fleet Roster, Needs You, Mailbox, and Alerts views.
+| Guide | Contents |
+| --- | --- |
+| **[Setup Guide](docs/SETUP.md)** & **[Manual Setup](docs/MANUAL-SETUP.md)** | Quick installers, Tailscale Serve HTTPS, AI setup, mobile PWA |
+| **[Deployment & Ops](docs/DEPLOYMENT.md)** | Docker, `systemd`, `launchd`, Windows Scheduled Task, Raspberry Pi, updates, `DATA_DIR` backup/restore |
+| **[Configuration](docs/CONFIGURATION.md)** | Every environment variable & runtime `config.json` option |
+| **[API Reference](docs/API.md)** | All 15 routes in `src/app/api/` with auth, examples, and error codes |
+| **[Bot Integration](docs/BOT-INTEGRATION.md)** | Bot Ingest v1.0 schema & multi-provider publisher examples |
+| **[Architecture](docs/ARCHITECTURE.md)** & **[Security](docs/SECURITY.md)** | Component tree, 3D camera/label layout, threat model, SSRF & TOTP |
+| **[Troubleshooting](docs/TROUBLESHOOTING.md)** & **[FAQ](docs/FAQ.md)** | Common error fixes and operator questions |
+| **[Contributing](CONTRIBUTING.md)** • **[Security Policy](SECURITY.md)** • **[Code of Conduct](CODE_OF_CONDUCT.md)** • **[Changelog](CHANGELOG.md)** | Open-source contributor guidelines and release history |
 
 ---
 
 ## Credits & Licenses
 
-- **Application Code:** Licensed under the [MIT License](LICENSE).
-- **3D Office Assets, Panorama & Local Fonts:** All bundled 3D models, PBR textures, HDRI lighting maps, the Manhattan skyline panorama, and local fonts (`Space Grotesk`, `Instrument Sans`, `Geist Mono`) are attributed by file and license (CC0 1.0, CC BY-SA 3.0, CC BY 4.0, Apache-2.0, SIL OFL 1.1) in:
-  - [`CREDITS.md`](CREDITS.md) — High-level third-party summary
-  - [`public/office/CREDITS.md`](public/office/CREDITS.md) — Full per-file attribution table & source links
+- **First-Party Application Code (`src/`, `scripts/`, tests, installers, docs):** Licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 Homelab Command Center Contributors`), with `SPDX-License-Identifier: MIT` headers across first-party source files.
+- **Bundled Third-Party Assets (`public/`):** 3D models, PBR textures, HDRI lighting maps, local fonts (`Space Grotesk`, `Instrument Sans`, `Geist Mono`), and the modified 360-degree Manhattan dusk skyline panorama (`"360 view from ESB"` by Benjamin W. via Wikimedia Commons, **CC BY-SA 3.0**) remain under their original upstream licenses (CC0 1.0, CC BY 4.0, CC BY-SA 3.0, Apache-2.0, SIL OFL 1.1) and are **not** relicensed under MIT.
+  - Summary table: **[`CREDITS.md`](CREDITS.md)**
+  - Complete per-file attribution & change notices: **[`public/office/CREDITS.md`](public/office/CREDITS.md)**
 
 ---
 

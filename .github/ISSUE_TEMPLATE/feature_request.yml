@@ -1,0 +1,40 @@
+name: Feature Request
+description: Propose a new feature, integration, or improvement for Homelab Command Center
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What workflow or visibility gap are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the UX, API, or configuration behavior you would like to see.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Network Module (3D / 2D / Tailscale / Ops)
+        - Bots Module (3D Office / Roster / Inspector / Ingest API)
+        - Setup / Installers / Docker
+        - Mobile PWA / Tablet / TV Wallboard
+        - Security / Auth / Privacy
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative approaches you've explored.

@@ -11,7 +11,7 @@ src/
 ├── app/
 │   ├── page.tsx                    # Unified app shell entry point
 │   ├── manifest.ts                 # Installable PWA web app manifest
-│   └── api/                        # 15 authenticated Next.js Route Handlers
+│   └── api/                        # 15 Next.js Route Handlers (see docs/API.md)
 │       ├── health/route.ts         # Public liveness probe
 │       ├── auth/{bootstrap,login,logout,status}/route.ts
 │       ├── network/{state,ping,topology,alerts}/route.ts
@@ -21,20 +21,20 @@ src/
 │       ├── setup/route.ts
 │       └── terminal/route.ts
 ├── components/
-│   ├── AppShell.tsx                # Top bar, navigation rail/dock, TV mode, Command Palette
+│   ├── CommandCenter.tsx           # Root shell, auth gate, TopBar, IconRail, TV Wallboard
 │   ├── CommandPalette.tsx          # Cmd/Ctrl+K fuzzy jump across nodes, bots, views, themes
-│   ├── network/                    # NeuralCoreCanvas (3D), TopologyMap2D (SVG), Devices, Ops, Console
+│   ├── SetupView.tsx               # Demo/Live toggle, Tailscale status, Bot Ingest snippets
+│   ├── network/                    # NeuralCoreCanvas (3D), TopologyMap2D (SVG), Devices, Ops, Terminal
 │   ├── bots/                       # BotsOfficeView, RosterPanel, BotInspector, NeedsYou, Mailbox, Alerts
-│   ├── scene/                      # R3F 3D Manhattan penthouse (OfficeScene, BotFleetLayer, ZoneLabels, CameraRig)
-│   └── setup/                      # SetupView (Demo/Live toggle, Tailscale status, Bot Ingest snippets)
+│   └── scene/                      # R3F 3D Manhattan penthouse (OfficeScene, BotFleetLayer, ZoneLabels, CameraRig)
 ├── lib/
 │   ├── auth.ts                     # Scrypt passphrase bootstrap, HMAC session cookies, Bearer auth
 │   ├── ssrf.ts                     # Outbound HTTPS + DNS SSRF guard for webhooks & Web Push
-│   ├── tailscale.ts                # Socket -> CLI -> Tailscale API / OAuth discovery chain
+│   ├── tailscale.ts                # Socket -> CLI -> Tailscale OAuth / API discovery chain
 │   ├── network-label-layout.ts     # Aspect-aware 3D camera pose & 2D label decluttering engine
 │   ├── office-layout.ts            # Procedural penthouse floor plan & portrait/desktop camera framing
-│   ├── bot-sim.ts                  # Autonomous walking, seating, coffee/lounge POI simulation
-│   ├── bot-ingest.ts               # Provider-agnostic Bot Ingest Schema v1.0 validator & normalizer
+│   ├── bot-behavior.ts             # Autonomous walking, seating, and lounge POI simulation
+│   ├── bot-schema.ts               # Provider-agnostic Bot Ingest Schema v1.0 validator & normalizer
 │   ├── demo-data.ts                # 100% fictional 10-node homelab + 30-bot / 6-division demo dataset
 │   ├── speedtest.ts                # Server-confirmed upload & download throughput calculations
 │   ├── terminal-auth.ts            # Persistent RFC 6238 TOTP 2FA, lockout, kill switch, audit log
@@ -47,22 +47,24 @@ src/
 
 ## API Routes Summary
 
+See **[API Reference](API.md)** for full request/response schemas and HTTP status codes.
+
 | Route | Methods | Auth | Purpose |
 | --- | --- | --- | --- |
 | `/api/health` | `GET` | Public | Minimal liveness check (`{ ok, service, version }`) |
-| `/api/auth/status` | `GET` | Public | Reports `{ initialized, authenticated }` for first-run bootstrap |
-| `/api/auth/bootstrap` | `POST` | Public (first run only) | Sets initial operator passphrase (`>= 12` chars) |
-| `/api/auth/login` | `POST` | Public | Verifies passphrase and sets HMAC session cookie |
-| `/api/auth/logout` | `POST` | Session | Clears session cookie |
+| `/api/auth/status` | `GET` | Public | Reports `{ authenticated, configured, needsBootstrap }` |
+| `/api/auth/bootstrap` | `POST` | Public (first run) | Sets initial operator passphrase (`>= 12` chars) |
+| `/api/auth/login` | `POST` | Public (rate-limited) | Verifies passphrase and sets HMAC session cookie |
+| `/api/auth/logout` | `POST` | Same-origin | Clears session cookie |
 | `/api/network/state` | `GET` | Session | Live Tailscale nodes, host vitals, Ollama status (or Demo snapshot) |
-| `/api/network/ping` | `POST` | Session | Authenticated ICMP/TCP latency probe for a single device |
-| `/api/network/topology` | `GET`, `PUT` | Session | Canonical revision-checked 2D topology coordinate persistence |
-| `/api/network/alerts` | `GET`, `POST`, `DELETE` | Session | Uptime alert rules, webhook targets (SSRF-guarded), alert history |
+| `/api/network/ping` | `POST` | Session | Authenticated ping probe for a single inventory device |
+| `/api/network/topology` | `POST` | Session | Canonical revision-checked 2D topology coordinate persistence |
+| `/api/network/alerts` | `POST` | Session | Acknowledge alerts (`ack`) or mute a device (`mute`) |
 | `/api/ops/speedtest` | `GET`, `POST` | Session | Quick/Fiber download & server-confirmed upload throughput tests |
-| `/api/push` | `GET`, `POST`, `DELETE` | Session | VAPID key status and SSRF-validated Web Push subscriptions |
+| `/api/push` | `GET`, `POST`, `DELETE` | Session | VAPID status, SSRF-validated Web Push subscriptions, wakeup test |
 | `/api/bots/state` | `GET` | Session | Current bot fleet snapshot (Demo or Live ingested state) |
-| `/api/bots/ingest` | `POST` | Bearer token | Provider-agnostic Bot Ingest v1.0 JSON snapshot endpoint |
-| `/api/setup` | `GET`, `PATCH`, `POST` | Session | Demo/Live toggle, Tailscale status, token reveal/rotation |
+| `/api/bots/ingest` | `POST` | Bearer token | Provider-agnostic Bot Ingest v1.0 JSON snapshot endpoint (2 MB max) |
+| `/api/setup` | `GET`, `POST` | Session | Demo/Live toggle, Tailscale status, config patch, token reveal/rotation |
 | `/api/terminal` | `GET`, `POST` | Session + TOTP | Opt-in allowlisted host diagnostics (blocks Funnel with `403`) |
 
 ---
@@ -86,9 +88,11 @@ src/
 
 All runtime state lives under `DATA_DIR` (default `./data`, or `/data` in Docker):
 
-- `auth.json` (`0600`) — Scrypt passphrase hash + salt, session secret, Bearer ingest token
-- `config.json` — Demo/Live mode preference, Ollama URL, optional workspace & assistant URLs
-- `network-state.json` — Saved 2D topology coordinates, monotonic revision counter, alert rules & history
-- `bots-live.json` — Latest validated Bot Ingest v1.0 snapshot
-- `push-subscriptions.json` — VAPID keypair + Web Push subscriber endpoints
+- `auth.json` (`0600`) — `scrypt` passphrase hash + salt, session secret, Bearer ingest token
+- `config.json` — Demo/Live mode preference, Ollama URL, webhook URL, workspace/assistant links, device labels
+- `topology-layout.json` — Saved 2D topology coordinates & monotonic revision counter
+- `network-aux.json` — Telemetry history, network alerts, and device mute windows
+- `bots-state.json` — Latest validated Bot Ingest v1.0 snapshot
+- `speedtests.json` — Quick/Fiber speed test history (up to 60 entries)
+- `webpush-vapid.json` (`0600`) & `webpush-subs.json` — VAPID keypair and Web Push subscriptions
 - `terminal-2fa.json` (`0600`), `terminal.disabled`, `terminal-audit.jsonl` — Optional 2FA console state & audit trail
