@@ -14,6 +14,7 @@ export function BotsOfficeView({ onSwitchDemo }: { onSwitchDemo: () => void }) {
   const botsState = useCommandCenter((s) => s.botsState);
   const botsSource = useCommandCenter((s) => s.botsSource);
   const selectedBotId = useCommandCenter((s) => s.selectedBotId);
+  const selectBot = useCommandCenter((s) => s.selectBot);
   const officeSceneMode = useCommandCenter((s) => s.officeSceneMode);
   const setDomain = useCommandCenter((s) => s.setDomain);
 
@@ -81,15 +82,15 @@ export function BotsOfficeView({ onSwitchDemo }: { onSwitchDemo: () => void }) {
       </div>
 
       {selectedBotId ? (
-        <div className="hidden h-full w-[340px] shrink-0 md:block">
-          <BotInspector />
-        </div>
-      ) : null}
-
-      {selectedBotId ? (
-        <div className="fixed inset-x-3 bottom-16 top-20 z-40 md:hidden">
-          <BotInspector />
-        </div>
+        <>
+          <div
+            className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] md:hidden"
+            onClick={() => selectBot(null)}
+          />
+          <div className="fixed inset-x-3 bottom-16 top-16 z-40 md:static md:inset-auto md:z-auto md:h-full md:w-[340px] md:shrink-0">
+            <BotInspector />
+          </div>
+        </>
       ) : null}
     </div>
   );

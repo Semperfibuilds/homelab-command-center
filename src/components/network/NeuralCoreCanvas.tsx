@@ -3,6 +3,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  computeNeuralCameraPose,
+  layoutNetworkLabels,
+  type NetworkLabelCandidate,
+  type PlacedNetworkLabel,
+} from "@/lib/network-label-layout";
 import type { HomelabDevice, QualityLevel, ThemeId } from "@/lib/types";
 
 interface NeuralPalette {
@@ -181,18 +187,6 @@ function buildDeviceHardwareMesh(kind: HomelabDevice["kind"], accentHex: number,
   return group;
 }
 
-interface ProjectedLabel {
-  id: string;
-  name: string;
-  subtitle: string;
-  connection: HomelabDevice["connection"];
-  online: boolean;
-  latencyMs: number | null;
-  x: number;
-  y: number;
-  visible: boolean;
-}
-
 export function NeuralCoreCanvas({
   devices,
   theme,
@@ -209,7 +203,7 @@ export function NeuralCoreCanvas({
   onWebglFallback: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [labels, setLabels] = useState<ProjectedLabel[]>([]);
+  const [labels, setLabels] = useState<PlacedNetworkLabel[]>([]);
   const [resetTick, setResetTick] = useState(0);
   const controlsRef = useRef<OrbitControls | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -241,20 +235,19 @@ export function NeuralCoreCanvas({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(palette.bg);
-    scene.fog = new THREE.FogExp2(palette.bg, 0.017);
+    const initW = host.clientWidth || 800;
+    const initH = host.clientHeight || 500;
+    scene.fog = new THREE.FogExp2(palette.bg, initW < 640 ? 0.008 : 0.011);
+
+    const initialPose = computeNeuralCameraPose(initW, initH);
 
     const camera = new THREE.PerspectiveCamera(
-      46,
-      (host.clientWidth || 800) / Math.max(host.clientHeight || 500, 1),
+      initialPose.fov,
+      initW / Math.max(initH, 1),
       0.1,
       240,
     );
-    const isCompactViewport = (host.clientWidth || 800) < 520;
-    camera.position.set(
-      0,
-      isCompactViewport ? 17.5 : 14.5,
-      isCompactViewport ? 37 : 28.5,
-    );
+    camera.position.set(...initialPose.position);
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -263,9 +256,16 @@ export function NeuralCoreCanvas({
     controls.maxPolarAngle = Math.PI * 0.46;
     controls.minPolarAngle = 0.25;
     controls.minDistance = 8;
-    controls.maxDistance = 52;
-    controls.target.set(0, 1.4, 0);
+    controls.maxDistance = initialPose.maxDistance;
+    controls.target.set(...initialPose.target);
+    controls.update();
     controlsRef.current = controls;
+
+    let userInteracted = false;
+    const onControlStart = () => {
+      userInteracted = true;
+    };
+    controls.addEventListener("start", onControlStart);
 
     // Lighting
     const amb = new THREE.AmbientLight(palette.light ? 0xffffff : 0xcbd5e1, palette.light ? 1.05 : 0.48);
@@ -436,9 +436,11 @@ export function NeuralCoreCanvas({
       const ped = new THREE.Mesh(
         new THREE.CylinderGeometry(1.05, 1.25, pedestalY + 0.35, 24),
         new THREE.MeshStandardMaterial({
-          color: palette.monolith,
-          roughness: 0.4,
-          metalness: 0.6,
+          color: palette.light ? palette.monolith : 0x1b2747,
+          emissive: linkColor,
+          emissiveIntensity: dev.online ? 0.14 : 0.03,
+          roughness: 0.35,
+          metalness: 0.55,
         }),
       );
       ped.position.y = (pedestalY + 0.35) / 2;
@@ -447,7 +449,7 @@ export function NeuralCoreCanvas({
       pickTargets.push(ped);
 
       const rim = new THREE.Mesh(
-        new THREE.TorusGeometry(1.1, 0.04, 10, 36),
+        new THREE.TorusGeometry(1.12, 0.06, 12, 36),
         new THREE.MeshBasicMaterial({
           color: dev.id === selectedDeviceId ? 0xffffff : linkColor,
         }),
@@ -527,8 +529,16 @@ export function NeuralCoreCanvas({
       if (!host) return;
       const w = host.clientWidth || 800;
       const h = host.clientHeight || 500;
+      const pose = computeNeuralCameraPose(w, h);
+      camera.fov = pose.fov;
       camera.aspect = w / Math.max(h, 1);
       camera.updateProjectionMatrix();
+      controls.maxDistance = pose.maxDistance;
+      if (!userInteracted) {
+        camera.position.set(...pose.position);
+        controls.target.set(...pose.target);
+        controls.update();
+      }
       renderer.setSize(w, h);
     };
     const ro = new ResizeObserver(onResize);
@@ -537,7 +547,10 @@ export function NeuralCoreCanvas({
     let rafId = 0;
     const clock = new THREE.Clock();
     const tmpVec = new THREE.Vector3();
-    let labelTimer = 0;
+    const coreCenterVec = new THREE.Vector3();
+    const coreRimVec = new THREE.Vector3();
+    const camSpaceVec = new THREE.Vector3();
+    let labelTimer = 1;
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
@@ -567,22 +580,54 @@ export function NeuralCoreCanvas({
         labelTimer = 0;
         const w = host.clientWidth || 800;
         const h = host.clientHeight || 500;
-        const next: ProjectedLabel[] = [];
+        camera.updateMatrixWorld();
+
+        // Project the central geodesic Neural Core and its gyroscopic ring radius into 2D
+        coreCenterVec.set(0, 2.8, 0).project(camera);
+        coreRimVec.set(3.4, 2.8, 0).project(camera);
+        const coreX = (coreCenterVec.x * 0.5 + 0.5) * w;
+        const coreY = (-coreCenterVec.y * 0.5 + 0.5) * h;
+        const rimX = (coreRimVec.x * 0.5 + 0.5) * w;
+        const rimY = (-coreRimVec.y * 0.5 + 0.5) * h;
+        const coreRadiusPx = Math.hypot(rimX - coreX, rimY - coreY);
+
+        const candidates: NetworkLabelCandidate[] = [];
         for (const rec of nodeRecords) {
+          camSpaceVec.copy(rec.anchor).applyMatrix4(camera.matrixWorldInverse);
+          const inFront = camSpaceVec.z < -0.5;
           tmpVec.copy(rec.anchor).project(camera);
-          const visible = tmpVec.z < 1 && tmpVec.x > -1.05 && tmpVec.x < 1.05 && tmpVec.y > -1.05 && tmpVec.y < 1.05;
-          next.push({
+          const onScreen =
+            inFront &&
+            tmpVec.z >= -1 &&
+            tmpVec.z <= 1 &&
+            tmpVec.x > -1.15 &&
+            tmpVec.x < 1.15 &&
+            tmpVec.y > -1.15 &&
+            tmpVec.y < 1.15;
+
+          candidates.push({
             id: rec.device.id,
             name: rec.device.name,
             subtitle: rec.device.ip,
             connection: rec.device.connection,
             online: rec.device.online,
+            isSelf: Boolean(rec.device.isSelf),
             latencyMs: rec.device.latencyMs,
-            x: (tmpVec.x * 0.5 + 0.5) * w,
-            y: (-tmpVec.y * 0.5 + 0.5) * h,
-            visible,
+            rawX: (tmpVec.x * 0.5 + 0.5) * w,
+            rawY: (-tmpVec.y * 0.5 + 0.5) * h,
+            depth: -camSpaceVec.z,
+            inFront: onScreen,
           });
         }
+
+        const next = layoutNetworkLabels(candidates, {
+          viewportWidth: w,
+          viewportHeight: h,
+          selectedDeviceId,
+          coreX,
+          coreY,
+          coreRadiusPx,
+        });
         setLabels(next);
       }
     };
@@ -591,6 +636,7 @@ export function NeuralCoreCanvas({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      controls.removeEventListener("start", onControlStart);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       controls.dispose();
@@ -602,47 +648,48 @@ export function NeuralCoreCanvas({
     <div className="relative h-full w-full overflow-hidden" data-testid="neural-core-3d">
       <div ref={containerRef} className="h-full w-full" />
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        {labels.map((lbl) =>
-          lbl.visible ? (
-            <button
-              key={lbl.id}
-              type="button"
-              onClick={() => onSelectDevice(lbl.id)}
+        {labels.map((lbl) => (
+          <button
+            key={lbl.id}
+            type="button"
+            data-testid={`network-label-${lbl.id}`}
+            onClick={() => onSelectDevice(lbl.id)}
+            style={{
+              transform: `translate(-50%, -50%) translate(${lbl.x.toFixed(0)}px, ${lbl.y.toFixed(0)}px)`,
+            }}
+            className={`office-label pointer-events-auto absolute left-0 top-0 flex touch-manipulation items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight shadow-md backdrop-blur-md transition sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-[11px] ${
+              lbl.id === selectedDeviceId
+                ? "border-[var(--accent)] bg-slate-950/92 text-white ring-1 ring-[var(--accent)]/60"
+                : lbl.isSelf
+                  ? "border-[var(--accent)]/45 bg-slate-950/84 text-white hover:border-[var(--accent)]"
+                  : "border-white/18 bg-slate-950/80 text-slate-100 hover:border-white/45"
+            }`}
+          >
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2"
               style={{
-                transform: `translate(-50%, -50%) translate(${lbl.x.toFixed(0)}px, ${lbl.y.toFixed(0)}px)`,
+                backgroundColor: !lbl.online
+                  ? "#64748b"
+                  : lbl.connection === "relay"
+                    ? "#f59e0b"
+                    : lbl.connection === "lan"
+                      ? "#8b6cff"
+                      : "#26e2d0",
               }}
-              className={`office-label pointer-events-auto absolute left-0 top-0 flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium shadow-md backdrop-blur-md transition sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-[11px] ${
-                lbl.id === selectedDeviceId
-                  ? "border-[var(--accent)] bg-slate-950/90 text-white"
-                  : "border-white/15 bg-slate-950/75 text-slate-100 hover:border-white/40"
-              }`}
-            >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{
-                  backgroundColor: !lbl.online
-                    ? "#64748b"
-                    : lbl.connection === "relay"
-                      ? "#f59e0b"
-                      : lbl.connection === "lan"
-                        ? "#8b6cff"
-                        : "#26e2d0",
-                }}
-              />
-              <span>{lbl.name}</span>
-              {lbl.latencyMs !== null ? (
-                <span className="font-mono text-[10px] text-slate-300">
-                  {lbl.latencyMs.toFixed(1)}ms
-                </span>
-              ) : null}
-            </button>
-          ) : null,
-        )}
+            />
+            <span>{lbl.displayName}</span>
+            {lbl.showLatency && lbl.latencyMs !== null ? (
+              <span className="font-mono text-[10px] text-slate-300">
+                {lbl.latencyMs.toFixed(1)}ms
+              </span>
+            ) : null}
+          </button>
+        ))}
       </div>
       <button
         type="button"
         onClick={() => setResetTick((v) => v + 1)}
-        className="glass-panel absolute bottom-3 right-3 rounded-full px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)]"
+        className="glass-panel absolute bottom-2.5 right-2.5 rounded-full px-2.5 py-1 text-[11px] font-medium hover:border-[var(--accent)] sm:bottom-3 sm:right-3 sm:px-3 sm:py-1.5 sm:text-xs"
       >
         Reset camera
       </button>

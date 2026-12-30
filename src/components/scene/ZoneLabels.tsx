@@ -3,7 +3,7 @@
 import { Html } from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
 import type { MutableRefObject } from "react";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { OfficeLayout } from "@/lib/office-layout";
 import { useCommandCenter } from "@/store/command-center";
@@ -107,6 +107,11 @@ export function ZoneLabels({
     return items;
   }, [layout, compact]);
 
+  useEffect(() => {
+    lastCamSigRef.current = "";
+    accumRef.current = 1;
+  }, [allLabels, cameraPreset, size.width, size.height]);
+
   useFrame(({ camera, size: liveSize }, delta) => {
     if (cameraPreset !== "overview") {
       if (zoneBoxesRef) zoneBoxesRef.current = [];
@@ -116,7 +121,7 @@ export function ZoneLabels({
     if (domRefs.current.size === 0) return;
 
     camera.updateMatrixWorld();
-    const camSig = `${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)},${camera.quaternion.x.toFixed(3)},${camera.quaternion.y.toFixed(3)},${camera.quaternion.z.toFixed(3)}`;
+    const camSig = `${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)},${camera.quaternion.x.toFixed(3)},${camera.quaternion.y.toFixed(3)},${camera.quaternion.z.toFixed(3)},${liveSize.width}x${liveSize.height},${domRefs.current.size}`;
     const cameraMoved = camSig !== lastCamSigRef.current;
 
     accumRef.current += delta;
@@ -125,9 +130,10 @@ export function ZoneLabels({
     lastCamSigRef.current = camSig;
 
     const boxes: ScreenLabelBox[] = [];
-    const padX = 8;
-    const topSafe = compact ? 52 : 48;
-    const bottomSafe = compact ? 54 : 50;
+    const narrowPhone = liveSize.width < 640;
+    const padX = narrowPhone ? 6 : 8;
+    const topSafe = narrowPhone ? 92 : 52;
+    const bottomSafe = narrowPhone ? 20 : 28;
 
     for (const item of allLabels) {
       const el = domRefs.current.get(item.id);
@@ -139,15 +145,15 @@ export function ZoneLabels({
       const inFront = projVec.z >= -1 && projVec.z <= 1;
       const rawX = (projVec.x * 0.5 + 0.5) * liveSize.width;
       const rawY = (-projVec.y * 0.5 + 0.5) * liveSize.height;
-      const halfW = Math.max(24, (el.offsetWidth || (compact ? 64 : 96)) / 2);
+      const halfW = Math.max(22, (el.offsetWidth || (compact ? 60 : 96)) / 2);
       const halfH = Math.max(8, (el.offsetHeight || 18) / 2);
 
       const nearView =
         inFront &&
-        rawX >= -halfW * 1.4 &&
-        rawX <= liveSize.width + halfW * 1.4 &&
-        rawY >= topSafe - 24 &&
-        rawY <= liveSize.height - bottomSafe + 24;
+        rawX >= padX + halfW * 0.2 &&
+        rawX <= liveSize.width - padX - halfW * 0.2 &&
+        rawY >= topSafe - 8 &&
+        rawY <= liveSize.height - bottomSafe + 8;
 
       if (!nearView) {
         el.style.opacity = "0";
@@ -164,14 +170,28 @@ export function ZoneLabels({
       const dx = clampedX - rawX;
 
       let finalY = clampedY;
+      let collided = false;
       for (const prev of boxes) {
         if (
           Math.abs(clampedX - prev.x) < halfW + prev.halfW + 6 &&
-          Math.abs(finalY - prev.y) < halfH + prev.halfH + 4
+          Math.abs(finalY - prev.y) < halfH + prev.halfH + 5
         ) {
-          finalY = prev.y - (halfH + prev.halfH + 5);
+          const candidateY = prev.y - (halfH + prev.halfH + 6);
+          if (candidateY >= topSafe + halfH && Math.abs(candidateY - rawY) <= 28) {
+            finalY = candidateY;
+          } else {
+            collided = true;
+            break;
+          }
         }
       }
+
+      if (collided) {
+        el.style.opacity = "0";
+        el.style.pointerEvents = "none";
+        continue;
+      }
+
       const adjDy = finalY - rawY;
 
       el.style.opacity = "1";
@@ -206,13 +226,16 @@ export function ZoneLabels({
         >
           <div
             ref={(el) => {
-              if (el) domRefs.current.set(item.id, el);
-              else domRefs.current.delete(item.id);
-            }}
-            style={{
-              opacity: 0,
-              pointerEvents: "none",
-              transition: "opacity 120ms ease",
+              if (el) {
+                if (el.dataset.zoneInit !== "1") {
+                  el.dataset.zoneInit = "1";
+                  el.style.opacity = "0";
+                  el.style.pointerEvents = "none";
+                }
+                domRefs.current.set(item.id, el);
+              } else {
+                domRefs.current.delete(item.id);
+              }
             }}
           >
             <button

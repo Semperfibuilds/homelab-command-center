@@ -26,50 +26,52 @@ export function NetworkTopologyView({ state }: { state: NetworkState }) {
   }, [setMode]);
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col gap-3 lg:flex-row">
+    <div className="relative flex h-full min-h-0 flex-col gap-2.5 sm:gap-3 lg:flex-row">
       <div className="canvas-stage relative min-h-[380px] flex-1 overflow-hidden rounded-3xl">
         {/* Top floating controls */}
-        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <div className="glass-panel inline-flex rounded-full p-1 text-xs">
+        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-20 flex items-center justify-between gap-1.5 sm:inset-x-3 sm:top-3 sm:gap-2">
+          <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
+            <div className="glass-panel inline-flex shrink-0 rounded-full p-0.5 text-[11px] sm:p-1 sm:text-xs">
               <button
                 type="button"
                 data-testid="network-mode-3d"
                 onClick={() => setMode("3d")}
-                className={`rounded-full px-3 py-1 font-medium transition ${
+                className={`whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:px-3 ${
                   mode === "3d"
                     ? "bg-[var(--accent)] text-slate-950"
                     : "text-[var(--text-soft)] hover:text-[var(--text)]"
                 }`}
               >
-                3D Neural Core
+                <span className="sm:hidden">3D Core</span>
+                <span className="hidden sm:inline">3D Neural Core</span>
               </button>
               <button
                 type="button"
                 data-testid="network-mode-2d"
                 onClick={() => setMode("2d")}
-                className={`rounded-full px-3 py-1 font-medium transition ${
+                className={`whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:px-3 ${
                   mode === "2d"
                     ? "bg-[var(--accent)] text-slate-950"
                     : "text-[var(--text-soft)] hover:text-[var(--text)]"
                 }`}
               >
-                2D Topology
+                <span className="sm:hidden">2D Map</span>
+                <span className="hidden sm:inline">2D Topology</span>
               </button>
             </div>
             <select
               aria-label="3D Render Quality"
               value={quality}
               onChange={(e) => setQuality(e.target.value as QualityLevel)}
-              className="glass-panel rounded-full px-3 py-1.5 text-xs font-medium outline-none"
+              className="glass-panel shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium outline-none sm:px-3 sm:py-1.5 sm:text-xs"
             >
               <option value="high">High</option>
               <option value="balanced">Balanced</option>
-              <option value="low">Low (Pi / Mobile)</option>
+              <option value="low">Low</option>
             </select>
           </div>
 
-          <div className="glass-panel pointer-events-auto hidden items-center gap-2 rounded-full px-3 py-1.5 text-xs sm:inline-flex">
+          <div className="glass-panel pointer-events-auto hidden shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 py-1.5 text-xs lg:inline-flex">
             <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span className="font-mono">{state.tailscale.tailnet || "local"}</span>
             <span className="text-[var(--muted)]">·</span>
@@ -113,43 +115,49 @@ export function NetworkTopologyView({ state }: { state: NetworkState }) {
       </div>
 
       {/* Right Rail Summary Panel (Host Vitals + Device List) */}
-      <aside className="glass-panel flex max-h-[340px] w-full flex-col overflow-hidden rounded-3xl lg:max-h-none lg:w-80">
-        <div className="border-b border-white/10 p-3.5">
+      <aside className="glass-panel flex max-h-[188px] w-full shrink-0 flex-col overflow-hidden rounded-3xl sm:max-h-[240px] lg:max-h-none lg:w-80">
+        <div className="border-b border-white/10 p-2.5 sm:p-3.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)] sm:text-[11px]">
               Host Vitals
             </span>
-            <span className="font-mono text-[11px] text-[var(--accent)]">
+            <span className="font-mono text-[10px] text-[var(--accent)] sm:text-[11px]">
               {formatUptime(state.host.uptimeSec)}
             </span>
           </div>
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            <div className="chip-surface rounded-xl p-2 text-center">
-              <Cpu className="mx-auto h-3.5 w-3.5 text-[var(--accent)]" />
-              <div className="mt-1 font-mono text-sm font-semibold">{state.host.cpuPct}%</div>
-              <div className="text-[10px] text-[var(--muted)]">CPU</div>
+          <div className="mt-1.5 grid grid-cols-3 gap-1.5 sm:mt-2 sm:gap-2">
+            <div className="chip-surface flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 sm:block sm:p-2 sm:text-center">
+              <Cpu className="h-3 w-3 shrink-0 text-[var(--accent)] sm:mx-auto sm:h-3.5 sm:w-3.5" />
+              <div className="font-mono text-xs font-semibold sm:mt-1 sm:text-sm">
+                {state.host.cpuPct}%
+              </div>
+              <div className="hidden text-[10px] text-[var(--muted)] sm:block">CPU</div>
             </div>
-            <div className="chip-surface rounded-xl p-2 text-center">
-              <MemoryStick className="mx-auto h-3.5 w-3.5 text-[var(--accent-2)]" />
-              <div className="mt-1 font-mono text-sm font-semibold">{state.host.ramPct}%</div>
-              <div className="text-[10px] text-[var(--muted)]">RAM</div>
+            <div className="chip-surface flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 sm:block sm:p-2 sm:text-center">
+              <MemoryStick className="h-3 w-3 shrink-0 text-[var(--accent-2)] sm:mx-auto sm:h-3.5 sm:w-3.5" />
+              <div className="font-mono text-xs font-semibold sm:mt-1 sm:text-sm">
+                {state.host.ramPct}%
+              </div>
+              <div className="hidden text-[10px] text-[var(--muted)] sm:block">RAM</div>
             </div>
-            <div className="chip-surface rounded-xl p-2 text-center">
-              <HardDrive className="mx-auto h-3.5 w-3.5 text-amber-400" />
-              <div className="mt-1 font-mono text-sm font-semibold">{state.host.diskPct}%</div>
-              <div className="text-[10px] text-[var(--muted)]">Disk</div>
+            <div className="chip-surface flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 sm:block sm:p-2 sm:text-center">
+              <HardDrive className="h-3 w-3 shrink-0 text-amber-400 sm:mx-auto sm:h-3.5 sm:w-3.5" />
+              <div className="font-mono text-xs font-semibold sm:mt-1 sm:text-sm">
+                {state.host.diskPct}%
+              </div>
+              <div className="hidden text-[10px] text-[var(--muted)] sm:block">Disk</div>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between px-3.5 pt-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+        <div className="flex items-center justify-between px-3 pt-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)] sm:px-3.5 sm:pt-3 sm:text-[11px]">
           <span>Tailnet Nodes</span>
           <span>
             {onlineCount}/{state.devices.length}
           </span>
         </div>
 
-        <div className="scrollbar-thin mt-2 flex-1 space-y-1.5 overflow-y-auto px-3 pb-3">
+        <div className="scrollbar-thin mt-1.5 flex-1 space-y-1 overflow-y-auto px-2.5 pb-2.5 sm:mt-2 sm:space-y-1.5 sm:px-3 sm:pb-3">
           {state.devices.map((dev) => {
             const active = dev.id === selectedDeviceId;
             return (

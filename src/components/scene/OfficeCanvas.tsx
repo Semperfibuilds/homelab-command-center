@@ -27,7 +27,7 @@ export default function OfficeCanvas() {
         gl.xr.enabled = true;
         gl.toneMapping = THREE.ACESFilmicToneMapping;
         gl.toneMappingExposure = 0.98;
-        gl.shadowMap.type = THREE.PCFSoftShadowMap;
+        gl.shadowMap.type = THREE.PCFShadowMap;
       }}
       fallback={null}
     >

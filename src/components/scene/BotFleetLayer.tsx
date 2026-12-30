@@ -70,12 +70,13 @@ function createContactShadowTexture(): THREE.CanvasTexture | null {
 
 const NUDGE_OFFSETS: readonly [number, number][] = [
   [0, 0],
+  [0, -7],
+  [0, 6],
+  [-10, -4],
+  [10, -4],
   [0, -13],
-  [0, 13],
-  [-15, -9],
-  [15, -9],
-  [-15, 9],
-  [15, 9],
+  [-12, 4],
+  [12, 4],
 ];
 
 export function BotFleetLayer({
@@ -115,6 +116,11 @@ export function BotFleetLayer({
   const cullAccum = useRef(1);
   const lastCamSigRef = useRef("");
 
+  useEffect(() => {
+    lastCamSigRef.current = "";
+    cullAccum.current = 1;
+  }, [bots, layout, phone, selectedBotId, hoveredBotId, cameraPreset]);
+
   useFrame(({ camera, size }, delta) => {
     stepBotSimulation(persistentSimMap, stations, layout, navGrid, delta);
 
@@ -132,7 +138,7 @@ export function BotFleetLayer({
     if (tagDomRefs.current.size === 0) return;
 
     camera.updateMatrixWorld();
-    const camSig = `${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)},${camera.quaternion.x.toFixed(3)},${camera.quaternion.y.toFixed(3)},${camera.quaternion.z.toFixed(3)},${cameraPreset}`;
+    const camSig = `${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)},${camera.quaternion.x.toFixed(3)},${camera.quaternion.y.toFixed(3)},${camera.quaternion.z.toFixed(3)},${cameraPreset},${size.width}x${size.height},${tagDomRefs.current.size}`;
     const cameraMoved = camSig !== lastCamSigRef.current;
 
     cullAccum.current += delta;
@@ -196,14 +202,15 @@ export function BotFleetLayer({
       zoneBoxesRef?.current ?? []
     ).map((z) => ({ x: z.x, y: z.y, halfW: z.halfW, halfH: z.halfH }));
 
-    const gapX = phone ? 3 : 4;
-    const gapY = phone ? 2 : 3;
-    const defaultHalfW = phone ? 34 : 42;
-    const defaultHalfH = phone ? 8 : 9;
-    const edgePadX = phone ? 8 : 10;
-    const topSafeY = phone ? 52 : 48;
-    const bottomSafeY = phone ? 56 : 54;
-    const maxNudgeDist = phone ? 22 : 26;
+    const narrowPhone = size.width < 640;
+    const gapX = narrowPhone ? 3 : 4;
+    const gapY = narrowPhone ? 2.5 : 3;
+    const defaultHalfW = narrowPhone ? 32 : 42;
+    const defaultHalfH = narrowPhone ? 9 : 10;
+    const edgePadX = narrowPhone ? 6 : 10;
+    const topSafeY = narrowPhone ? 92 : 52;
+    const bottomSafeY = narrowPhone ? 18 : 26;
+    const maxNudgeDist = narrowPhone ? 14 : 20;
 
     for (const item of candidates) {
       const el = tagDomRefs.current.get(item.id);
@@ -618,13 +625,16 @@ function OptimusBotInstance({
         <Html center zIndexRange={[8, 0]} style={{ pointerEvents: "none" }}>
           <div
             ref={(el) => {
-              if (el) tagDomRefs.current.set(bot.id, el);
-              else tagDomRefs.current.delete(bot.id);
-            }}
-            style={{
-              opacity: 0,
-              pointerEvents: "none",
-              transition: "opacity 90ms ease",
+              if (el) {
+                if (el.dataset.tagInit !== "1") {
+                  el.dataset.tagInit = "1";
+                  el.style.opacity = "0";
+                  el.style.pointerEvents = "none";
+                }
+                tagDomRefs.current.set(bot.id, el);
+              } else {
+                tagDomRefs.current.delete(bot.id);
+              }
             }}
           >
             <button
@@ -645,21 +655,21 @@ function OptimusBotInstance({
                 selectBot(bot.id, true);
               }}
               style={{
-                borderColor: selected ? "#38bdf8" : `${divAccent}55`,
-                fontSize: phone ? "8px" : "9px",
+                borderColor: selected ? "#38bdf8" : `${divAccent}80`,
+                fontSize: phone ? "8.5px" : "9.5px",
                 lineHeight: 1.15,
-                padding: phone ? "1px 4.5px" : "1.5px 6px",
+                padding: phone ? "2px 5.5px" : "2px 6.5px",
               }}
-              className={`flex cursor-pointer items-center gap-1 rounded-full border font-medium text-slate-100/95 shadow-sm backdrop-blur-sm transition hover:border-white/70 hover:bg-[#162033]/92 ${
-                phone ? "max-w-[78px]" : "max-w-[96px]"
+              className={`flex touch-manipulation cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border font-medium text-slate-100 shadow-sm backdrop-blur-sm transition hover:border-white/75 hover:bg-[#162033]/92 ${
+                phone ? "max-w-[78px]" : "max-w-[98px]"
               } ${
                 selected
-                  ? "bg-[#0d1b2e]/92 ring-1 ring-sky-400/75"
-                  : "bg-[#0a101d]/68"
+                  ? "bg-[#0d1b2e]/95 ring-1 ring-sky-400/80"
+                  : "bg-[#070d1a]/82"
               }`}
             >
               <span
-                className={`${phone ? "h-1 w-1" : "h-1.5 w-1.5"} shrink-0 rounded-full`}
+                className={`${phone ? "h-1.5 w-1.5" : "h-1.5 w-1.5"} shrink-0 rounded-full`}
                 style={{ backgroundColor: dotColor }}
                 aria-hidden="true"
               />

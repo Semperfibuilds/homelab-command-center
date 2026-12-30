@@ -1173,16 +1173,17 @@ export function fitOverviewCamera(
   const hTan = vTan * safeAspect;
 
   if (phone) {
-    // Portrait phone overview: elevated, steeper pitch aimed into the heart of the deeper
-    // floor plan so all wings fit side-to-side and furnished zones fill down to the bottom bar
-    // while keeping the Manhattan skyline crowning the top quarter.
-    const targetZ = cz + 2.3;
-    const targetY = 0.72;
-    const neededDist = frontOffset * 0.28 + (contentHalfW * 0.94) / hTan;
-    const maxDist = halfSpan + 6.4;
-    const minDist = Math.min(14.8, maxDist);
-    const camZ = cz + Math.max(minDist, Math.min(maxDist, neededDist));
-    const height = OFFICE_CEILING_HEIGHT - 1.1; // 8.7m — crisp elevated perspective under ceiling
+    // Portrait phone & portrait tablet overview: pull the camera close enough to the
+    // south furnished edge that desks, lounge, and walking bots fill the view right down
+    // to the bottom edge without an empty foreground wood strip, while keeping the
+    // Manhattan skyline framing the top windows.
+    const targetZ = cz - 0.55;
+    const targetY = 0.92;
+    const neededDist = frontOffset * 0.16 + (contentHalfW * 0.86) / hTan;
+    const minCamZ = layout.deskBounds.maxZ + 2.8;
+    const maxCamZ = layout.deskBounds.maxZ + 4.8;
+    const camZ = Math.max(minCamZ, Math.min(maxCamZ, cz + neededDist));
+    const height = OFFICE_CEILING_HEIGHT - 1.35; // 8.45m — crisp elevated perspective under ceiling
     return {
       position: [cx, height, camZ],
       target: [cx, targetY, targetZ],
