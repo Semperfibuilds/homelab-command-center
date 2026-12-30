@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { LayoutBounds, ObstacleBox, OfficeLayout } from "./office-layout";
 
 export type Vec2 = [number, number];

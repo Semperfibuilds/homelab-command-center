@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { NextResponse } from "next/server";
 import { NO_STORE_HEADERS } from "@/lib/auth";
 

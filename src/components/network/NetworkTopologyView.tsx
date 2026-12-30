@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Cpu, HardDrive, MemoryStick, ShieldCheck } from "lucide-react";

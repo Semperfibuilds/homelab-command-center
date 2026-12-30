@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { NextResponse } from "next/server";
 import { dispatchAlertNotifications } from "@/lib/alerts-dispatch";
 import { NO_STORE_HEADERS, verifyIngestRequest } from "@/lib/auth";

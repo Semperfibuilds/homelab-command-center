@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Clone, useGLTF } from "@react-three/drei";

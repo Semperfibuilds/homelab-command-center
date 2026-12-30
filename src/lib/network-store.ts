@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import path from "node:path";
 import { dispatchAlertNotifications } from "./alerts-dispatch";
 import { getRuntimeConfig } from "./config-store";

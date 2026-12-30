@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Activity, BellOff, Radio, X } from "lucide-react";

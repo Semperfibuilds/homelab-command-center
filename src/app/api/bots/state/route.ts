@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { NextResponse } from "next/server";
 import { isAuthenticatedRequest, NO_STORE_HEADERS } from "@/lib/auth";
 import { getBotsStateResponse } from "@/lib/bots-store";

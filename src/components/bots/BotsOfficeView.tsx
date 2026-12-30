@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Bot as BotIcon, PanelLeft, Plug, Sparkles } from "lucide-react";

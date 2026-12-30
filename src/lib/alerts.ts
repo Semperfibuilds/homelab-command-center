@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { CommandCenterState, NetworkState } from "./types";
 
 export interface UnifiedAlertItem {

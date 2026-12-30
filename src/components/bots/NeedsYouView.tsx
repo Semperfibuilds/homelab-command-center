@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { AlertCircle, ArrowRight } from "lucide-react";

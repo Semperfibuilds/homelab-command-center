@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ThemeId } from "./types";
 
 export const THEME_STORAGE_KEY = "hcc-theme";

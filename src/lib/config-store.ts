@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import path from "node:path";
 import { atomicWriteJson, getDataDir, readJsonWithRecovery } from "./storage";
 

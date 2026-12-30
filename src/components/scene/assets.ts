@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export const OFFICE_ASSETS = {
   skylineDesktop: "/office/skyline/manhattan-360-8192.jpg",
   skylinePhone: "/office/skyline/manhattan-360-4096.jpg",

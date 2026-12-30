@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Activity, Bell, Gauge, ShieldCheck } from "lucide-react";

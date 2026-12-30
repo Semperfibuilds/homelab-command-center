@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { QualityLevel } from "./types";
 
 export type { QualityLevel };

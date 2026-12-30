@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { HomelabDevice } from "./types";
 
 export interface NeuralCameraPose {

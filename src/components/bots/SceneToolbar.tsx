@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Info, Map as MapIcon, RotateCcw, Sparkles, X } from "lucide-react";

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 # Example script to push a live Bot Fleet v1.0 JSON snapshot to Homelab Command Center.

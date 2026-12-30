@@ -1,8 +1,9 @@
 # Third-Party Asset Credits & Licenses
 
-The application source code in this repository is licensed under the [MIT License](LICENSE).
-Bundled 3D models, PBR textures, HDRI lighting maps, fonts, and the 360-degree Manhattan
-skyline panorama remain under their original licenses listed below.
+## License Boundary (Code vs. Bundled Assets)
+
+- **First-party application source code** (`src/`, `scripts/`, installers, tests, configuration, and documentation): Licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 Homelab Command Center Contributors`).
+- **Bundled third-party static assets** (`public/`): 3D models, PBR textures, HDRI lighting maps, local fonts, and the 360-degree Manhattan skyline panorama are **not** relicensed under MIT; each remains under its original upstream license listed below (including **CC BY-SA 3.0** for the modified Manhattan skyline panorama derivatives).
 
 ## Summary
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { Bot, RosterSort } from "./types";
 
 const STATUS_WEIGHT: Record<string, number> = {

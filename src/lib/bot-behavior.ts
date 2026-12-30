@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { OfficeLayout, OfficePoi, WorkstationLayout } from "./office-layout";
 import { findNavPath, isPointWalkable, type NavGrid, type Vec2 } from "./office-navigation";
 import type { Bot } from "./types";

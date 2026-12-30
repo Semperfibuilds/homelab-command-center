@@ -1,6 +1,8 @@
 # Command Center office asset credits
 
-Collected December 29, 2026. Office models, textures, and HDRI are CC0 1.0 or public domain; the 360-degree Manhattan dusk skyline panorama is licensed under CC BY-SA 3.0. No AI-generated images were used.
+> **License separation:** First-party application code in this repository is licensed under the [MIT License](../../LICENSE). The third-party 3D models, PBR textures, HDRI maps, and Manhattan dusk skyline panorama in `public/office/` remain under their respective upstream licenses listed below (CC0 1.0, CC BY 4.0, CC BY-SA 3.0, and Apache-2.0).
+
+Collected December 29, 2026. Office models, textures, and HDRI are CC0 1.0, CC BY 4.0, Apache-2.0, or public domain; the 360-degree Manhattan dusk skyline panorama is licensed under **CC BY-SA 3.0** (derivatives remain CC BY-SA 3.0). No AI-generated images were used.
 
 Shipped files are compressed derivatives of the originals: the 360-degree Manhattan panorama as desktop (8192×4096) and phone (4096×2048) equirectangular JPEGs, surface maps as WebP, furniture as GLB with WebP textures, and the mannequin baked into a seated pose.
 

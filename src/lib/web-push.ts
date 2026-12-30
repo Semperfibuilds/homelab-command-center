@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { createPrivateKey, createSign, generateKeyPairSync } from "node:crypto";
 import path from "node:path";
 import { validateOutboundUrl } from "./ssrf";

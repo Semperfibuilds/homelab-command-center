@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export function safeExternalHref(raw: string | null | undefined): string | null {
   if (!raw) return null;
   try {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { BellRing, Bot as BotIcon, Check, Server } from "lucide-react";

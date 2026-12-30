@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import * as THREE from "three";
 import type { OfficeLayout } from "./office-layout";
 

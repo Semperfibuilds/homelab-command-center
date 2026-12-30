@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { THEME_BOOT_SCRIPT } from "@/lib/themes";

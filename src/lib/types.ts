@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type DomainId = "network" | "bots" | "setup";
 
 export type NetworkViewId = "topology" | "devices" | "ops" | "terminal";

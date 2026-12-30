@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export interface CommandItem {
   id: string;
   group: string;

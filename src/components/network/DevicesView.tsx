@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 "use client";
 
 import { Cpu, Radio, Search, Server } from "lucide-react";

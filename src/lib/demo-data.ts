@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { assertBotIngestPayload } from "./bot-schema";
 import type {
   CommandCenterState,

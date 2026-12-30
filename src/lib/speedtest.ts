@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { randomBytes, randomUUID } from "node:crypto";
 import https from "node:https";
 import path from "node:path";

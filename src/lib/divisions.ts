@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { CameraPresetId, DivisionId } from "./types";
 
 export const DIVISION_META: Record<

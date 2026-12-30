@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { NextResponse } from "next/server";
 import {
   isAuthenticatedRequest,

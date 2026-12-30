@@ -1,6 +1,7 @@
 {
   "name": "homelab-command-center",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "description": "Self-hosted homelab and AI bot command center over Tailscale with AI-assisted setup",
   "scripts": {

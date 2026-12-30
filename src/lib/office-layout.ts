@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { DIVISION_META, isDivisionId } from "./divisions";
 import type { Bot, Division } from "./types";
 

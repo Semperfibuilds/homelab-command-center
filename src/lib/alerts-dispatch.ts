@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { getRuntimeConfig } from "./config-store";
 import { validateOutboundUrl } from "./ssrf";
 import { sendZeroPayloadPushWakeup } from "./web-push";

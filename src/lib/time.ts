@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export function formatRelativeTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const ms = Date.parse(iso);

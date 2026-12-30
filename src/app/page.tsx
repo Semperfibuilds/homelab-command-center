@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { cookies } from "next/headers";
 import { CommandCenter } from "@/components/CommandCenter";
 import { LoginWall } from "@/components/LoginWall";
