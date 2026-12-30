@@ -93,7 +93,7 @@ Verify that **Funnel is OFF** (tailnet-only access):
 tailscale serve status
 ```
 
-> **Reverse proxy requirement:** `TRUST_PROXY=true` is required behind Tailscale Serve / reverse proxies (`install.sh` and `install.ps1` set it automatically unless `--no-serve` / `-NoServe` is passed; Docker users should set `TRUST_PROXY=true` in `.env`).
+> **Reverse proxy requirement:** `TRUST_PROXY=true` is required behind Tailscale Serve / reverse proxies (`install.sh` and `install.ps1` set it automatically unless `--no-serve` / `-NoServe` is passed; Docker users must set `TRUST_PROXY=true` in `.env`).
 >
 > **Security Warning:** Never run `tailscale funnel` for this dashboard. Requests carrying `Tailscale-Funnel-Request` are blocked globally with HTTP `403` via `src/proxy.ts` and auth helpers.
 
